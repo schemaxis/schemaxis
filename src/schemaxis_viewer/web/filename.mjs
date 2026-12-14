@@ -34,24 +34,44 @@ export function parseFilename(name) {
   // Keep worker identifiers as strings: .2 and .20 must never become decimals.
   return {index:Number(match[1]),worker:match[2]??null,properties,extension:match[4].toLowerCase()};
 }
+// What an item's file name says, or null for a publication of a run written by the
+// Schemaxis core, whose record says what it is: its name is never read for properties.
+export function namedParts(item) {
+  return typeof item.output==='string'?null:(item.filename||parseFilename(item.name));
+}
 // Checked companion properties override descriptive filename hints.
 export function itemProperties(item) {
-  const p=Object.assign(Object.create(null),(item.filename||parseFilename(item.name))?.properties);
+  const p=Object.assign(Object.create(null),namedParts(item)?.properties);
+  // A publication of a run written by the Schemaxis core: its output, its stage and
+  // the values of every set of sweep values it is the result for (item.runSets,
+  // given when the run is read), never the positions its file name may show.
+  const sets=item.runSets;
+  if(sets){
+    Object.assign(p,sets.values);
+    p[Object.hasOwn(sets.values,'output')?'output name':'output']=item.output;
+    if(typeof item.stage==='string')p[Object.hasOwn(sets.values,'stage')?'stage name':'stage']=item.stage;
+  }
   const metadata=item.metadata;
   if(metadata?.properties && typeof metadata.properties==='object' && !Array.isArray(metadata.properties))
     for(const [key,value] of Object.entries(metadata.properties))
-      if((Array.isArray(value)?value:[value]).every(v=>v===null||['string','boolean'].includes(typeof v)||typeof v==='number'&&Number.isFinite(v)))p[key]=value;
+      if(!sets?.setKeys.includes(key)&&(Array.isArray(value)?value:[value]).every(v=>v===null||['string','boolean'].includes(typeof v)||Number.isFinite(v)||JSON.isRawJSON?.(v)))p[key]=value;
   if(typeof metadata?.group==='string')p.group=metadata.group;
   if(typeof metadata?.spatial?.frame==='string')p.frameName=metadata.spatial.frame;
   if(typeof metadata?.identity?.scene==='string')p.scene=metadata.identity.scene;
   Object.assign(p,item.derivedProperties);
   return p;
 }
+// A facet value's label; a nested list keeps its brackets so [[1,2],[3]] and [[1],[2,3]] differ.
+export function facetLabel(value) {
+  if(JSON.isRawJSON?.(value))return value.rawJSON;
+  if(Array.isArray(value))return value.some(Array.isArray)?JSON.stringify(value):value.map(facetLabel).join(',');
+  return String(value);
+}
 export function propertyFacets(items) {
   const facets=new Map();
   for(const item of items) {
     if(item.isMetadata)continue;
-    for(const [key,value] of Object.entries(itemProperties(item)))for(const member of Array.isArray(value)?value:[value]) {
+    for(const [key,value] of Object.entries(itemProperties(item)))for(const member of setMembers(item,key)??(Array.isArray(value)?value:[value])) {
       if(!facets.has(key))facets.set(key,new Map());
       const values=facets.get(key),token=JSON.stringify(member);
       if(!values.has(token))values.set(token,{value:member,ids:new Set()});
@@ -60,10 +80,20 @@ export function propertyFacets(items) {
   }
   return facets;
 }
+// A sweep's values for a run publication, each a whole value; null for other keys.
+function setMembers(item,key) {
+  if(!item.runSets?.setKeys.includes(key))return null;
+  return [...new Map(item.runSets.sets.filter(set=>Object.hasOwn(set,key)).map(set=>[JSON.stringify(set[key]),set[key]])).values()];
+}
+const allows=(value,member)=>value instanceof Set?value.has(JSON.stringify(member)):JSON.stringify(member)===value;
+// Filters on sweeps must all hold within one set of a run publication's sweep values.
 export function matchesProperties(item,filters) {
-  const properties=itemProperties(item);
-  return [...filters].every(([key,value])=>properties&&Object.hasOwn(properties,key)&&
-    (Array.isArray(properties[key])?properties[key]:[properties[key]]).some(v=>value instanceof Set?value.has(JSON.stringify(v)):JSON.stringify(v)===value));
+  const properties=itemProperties(item),swept=[];
+  for(const [key,value] of filters){
+    if(item.runSets?.setKeys.includes(key)){swept.push([key,value]);continue;}
+    if(!properties||!Object.hasOwn(properties,key)||!(Array.isArray(properties[key])?properties[key]:[properties[key]]).some(v=>allows(value,v)))return false;
+  }
+  return !swept.length||item.runSets.sets.some(set=>swept.every(([key,value])=>Object.hasOwn(set,key)&&allows(value,set[key])));
 }
 export function filenameSequence(parsed) {
   const p=parsed.properties;

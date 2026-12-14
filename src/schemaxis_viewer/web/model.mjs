@@ -1,5 +1,5 @@
 // Framework-independent collection model. Metadata is evidence, never executable input.
-import {parseFilename,filenameSequence} from './filename.mjs';
+import {parseFilename,filenameSequence,namedParts} from './filename.mjs';
 export const VERSION = 'schemaxis.artifact-metadata/1';
 export const natural = (a, b) => String(a).localeCompare(String(b), 'en', {numeric: true});
 export const basename = name => name.split('/').at(-1);
@@ -73,9 +73,9 @@ export function sequenceInfo(item) {
   if (explicit && typeof explicit.id === 'string' && ['x','y','z','time','index'].includes(explicit.axis) && finite(explicit.value))
     return {axis:explicit.axis,value:explicit.value,id:explicit.id,units:typeof explicit.units==='string'?explicit.units:'',inferred:false};
   const observed = spatialAxis(item.metadata);
-  const inferred = inferName(item.name);
+  const inferred = typeof item.output==='string' ? null : inferName(item.name);
   const identity=item.metadata?.identity;
-  const named=item.filename||parseFilename(item.name),hint=named&&filenameSequence(named);
+  const named=namedParts(item),hint=named&&filenameSequence(named);
   const identityId=identity&&typeof identity.writer==='string'?`${identity.writer} · appearance ${identity.appearance??0} · camera ${identity.camera??0}`:null;
   if (observed) return {...observed,id:hint?.id||identityId||inferred?.prefix || 'slice',label:hint?.label,units:item.metadata.spatial.units || '',inferred:false};
   if (finite(item.metadata?.viewTime)) return {axis:'time',value:item.metadata.viewTime,id:[identityId||inferred?.prefix||'time',JSON.stringify(identity?.indices||{})].join(' · '),units:'',inferred:false};
@@ -83,20 +83,20 @@ export function sequenceInfo(item) {
 }
 export function groupKey(item) {
   if (typeof item.metadata?.group === 'string' && item.metadata.group.trim()) return [item.scope,item.metadata.group].filter(Boolean).join(' / ');
-  const named=item.filename||parseFilename(item.name);
+  const named=namedParts(item);
   if(named){const p=named.properties;return [dirname(item.name),p.kind==='slice'?'Slices':p.scene||p.kind||'Files',p.var?(typeof p.var==='string'?p.var:JSON.stringify(p.var)):''].filter(Boolean).join(' / ');}
   if(typeof item.metadata?.identity?.scene==='string') return [dirname(item.name),item.metadata.identity.scene].filter(Boolean).join(' / ');
   if(item.autoFamily)return [dirname(item.name),item.autoFamily].filter(Boolean).join(' / ');
   const info = sequenceInfo(item);
-  const prefix = (inferName(item.name)?.prefix || '').replace(/[_\-. ]+$/,'').replace(/^[_\-. ]+/,'');
+  const prefix = (typeof item.output==='string' ? '' : inferName(item.name)?.prefix || '').replace(/[_\-. ]+$/,'').replace(/^[_\-. ]+/,'');
   return [dirname(item.name),prefix || (info ? 'Slices' : 'Files')].filter(Boolean).join(' / ');
 }
 export function buildGroups(items,{groupBy='auto'}={}) {
   const groups = new Map();
   for (const item of items) {
     if (item.isMetadata) continue;
-    item.filename=parseFilename(item.name);
-    item.kind = kind(item.name);
+    item.filename=typeof item.output==='string'?null:parseFilename(item.name);
+    item.kind = item.kind==='folder' ? 'folder' : kind(item.name);
     item.sequence = item.kind === 'image' ? sequenceInfo(item) : null;
     if(item.sequence?.axis==='index'&&item.sequence.inferred&&item.autoOrders?.some(order=>order.kind==='numeric'))item.sequence=null;
     const hint=item.filename&&filenameSequence(item.filename);
@@ -182,18 +182,26 @@ export function relativeItem(items,item,reference) {
   }
   return items.find(i=>i.name===parts.join('/')) || null;
 }
-export async function attachMetadata(items) {
+// A run's record decides for its own rows: a publication (row.output) is never a
+// sidecar, whatever its name, and the metadata it names (row.describes) is never a
+// publication, whatever its contents. Other files are paired by their suffix.
+export async function attachMetadata(items,parseRunMetadata=JSON.parse) {
   const warnings=[];
   const byName=new Map(items.map(i=>[i.name,i]));
+  const byPlace=new Map(items.map(i=>[i.root+'\n'+i.relativePath,i]));
   const recognised=new Set();
-  for (const sidecar of items.filter(i=>sideSuffix.test(i.name))) {
-    const target=byName.get(sidecar.name.replace(sideSuffix,''));
+  for (const sidecar of items.filter(i=>typeof i.describes==='string'||typeof i.output!=='string'&&sideSuffix.test(i.name))) {
+    const declared=typeof sidecar.describes==='string';
+    if(declared)sidecar.isMetadata=true;
+    const target=declared?byPlace.get(sidecar.root+'\n'+sidecar.describes):byName.get(sidecar.name.replace(sideSuffix,''));
     try {
       if(sidecar.size>2*1024*1024) throw Error('sidecar exceeds 2 MiB');
-      const data=JSON.parse(await sidecar.text());
-      if(data?.version!==VERSION) continue; // Extension alone does not establish Schemaxis ownership.
+      const text=await sidecar.text();
+      const data=JSON.parse(text);
+      if(data?.version!==VERSION){if(declared)throw Error('not Schemaxis artifact metadata; not applied');continue;} // Extension alone does not establish Schemaxis ownership.
       sidecar.isMetadata=true;
       if(!target) throw Error('matching artifact is absent');
+      if(target.kind==='folder') throw Error('describes a folder, which the browser cannot check; not applied');
       if(recognised.has(target.name)){delete target.metadata;delete target.metadataStatus;target.metadataConflict=true;throw Error('multiple recognised sidecars; placement is ambiguous and not applied');}
       recognised.add(target.name);
       if(data.artifact?.file!==basename(target.name)) throw Error('artifact filename does not match');
@@ -203,6 +211,10 @@ export async function attachMetadata(items) {
       const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await target.bytes()))].map(n=>n.toString(16).padStart(2,'0')).join('');
       if(hash!==data.artifact.sha256.toLowerCase()) throw Error('artifact SHA-256 mismatch; metadata not applied');
       if(target.metadata) throw Error('multiple recognised sidecars for the same artifact');
+      if(declared&&parseRunMetadata!==JSON.parse&&(Object.hasOwn(data,'properties')||Object.hasOwn(data,'sweepValues'))) {
+        const exact=parseRunMetadata(text);
+        for(const key of ['properties','sweepValues'])if(Object.hasOwn(exact,key))data[key]=exact[key];
+      }
       target.metadata=data;
       target.metadataStatus='SHA-256 matched';
       if(data.spatial?.corners && !cornersFor(data)) {

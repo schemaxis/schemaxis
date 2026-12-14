@@ -155,3 +155,41 @@ test('companion metadata applies only when it names the file and its SHA-256 mat
   assert.ok(item.spatial);
   assert.equal(item.props.case, 'cavity');
 });
+
+test('a run record gives each output its sweep values and its sequences, not a counter in the name', () => {
+  const rows = [];
+  for (const time of [0.8, 1]) for (const field of ['U', 'p']) for (const output of ['picture', 'integral']) {
+    const name = `${output}__time_${time}__field_${field}.${output === 'picture' ? 'png' : 'csv'}`;
+    rows.push({relativePath: 'outputs/view/' + name, output, properties: {time, field}});
+    if (output === 'picture') rows.push({relativePath: 'outputs/view/' + name + '.metadata.json', describes: 'outputs/view/' + name});
+  }
+  const records = rows.map((row, index) => ({id: String(index), root: 'r', size: 1, url: row.relativePath, ...row}));
+  const collection = new Collection(records);
+  assert.equal(collection.items.length, 8);
+  const picture = collection.items.find(item => item.name === 'picture__time_1__field_p.png');
+  assert.deepEqual([picture.props.output, picture.props.time, picture.props.field, picture.sources.time, picture.seq],
+                   ['picture', 1, 'p', 'run', null]);
+  assert.ok(picture.companion);
+  const groups = groupItems(collection.items, ['@sequence']).filter(group => group.sequence);
+  assert.equal(groups.length, 4);
+  for (const group of groups) {
+    assert.equal(group.orderKey, 'time');
+    assert.deepEqual(group.items.map(item => item.props.time), [0.8, 1]);
+  }
+});
+
+test('a run record decides what is an output: filename rules do not, and every sweep keeps sequences apart', () => {
+  const rows = [{relativePath: 'outputs/r/report.metadata.json', output: 'report', properties: {}},
+                {relativePath: 'outputs/r/000001__field_U.png', output: 'image', properties: {}}];
+  for (const time of [1, 2]) for (const scene of ['left', 'right']) {
+    rows.push({relativePath: `outputs/v/picture__scene_${scene}__time_${time}.png`, output: 'picture', properties: {scene, time}});
+  }
+  const records = rows.map((row, index) => ({id: String(index), root: 'r', size: 1, url: row.relativePath, ...row}));
+  const collection = new Collection(records);
+  assert.equal(collection.items.length, 6);
+  const image = collection.items.find(item => item.name === '000001__field_U.png');
+  assert.deepEqual([image.sx, image.props.field, image.props.output], [null, undefined, 'image']);
+  const groups = groupItems(collection.items, ['@sequence']).filter(group => group.sequence);
+  assert.deepEqual(groups.map(group => group.items.map(item => [item.props.scene, item.props.time])),
+                   [[['left', 1], ['left', 2]], [['right', 1], ['right', 2]]]);
+});

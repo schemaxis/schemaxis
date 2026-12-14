@@ -7,7 +7,7 @@
 
 import {h, icon, iconButton, toggleButton, textButton, clear} from './dom.mjs';
 import {mediaURL} from './host.mjs';
-import {formatValue} from './names.mjs';
+import {compareValues, formatValue} from './names.mjs';
 import {captionFor, commonChips} from './collection.mjs';
 import {ZoomImage} from './viewer.mjs';
 
@@ -106,7 +106,9 @@ export class PlayerView {
       for (const [k, token] of others) if (own.get(k) !== token) return false;
       return true;
     });
-    matching.sort((a, b) => String(a.chips.find(([k]) => k === key)?.[1]).localeCompare(String(b.chips.find(([k]) => k === key)?.[1])));
+    matching.sort(function compareSplitValues(a, b) {
+      return compareValues(a.chips.find(([k]) => k === key)[1], b.chips.find(([k]) => k === key)[1]);
+    });
     if (matching.length < 2) {
       this.app.toast(`The current sequence has no siblings that differ only in “${key}”.`, true);
       return;
@@ -337,9 +339,11 @@ export class PlayerView {
   }
 
   stop() {
+    const playing = this.timer !== null;
     clearInterval(this.timer);
     this.timer = null;
     this.updateButtons();
+    if (playing) this.app.interactionEnded();
   }
 
   updateButtons() {

@@ -1,11 +1,11 @@
-# Copyright (C) 2026 David L F Gaden
+# Copyright (C) 2026 David L. F. Gaden.
 [build-system]
 requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "schemaxis"
-version = "0.4.0"
+version = "0.5.0a3"
 description = "Declared, repeatable pipelines across engineering and creative desktop applications, with verified evidence"
 requires-python = ">=3.10"
 readme = "README.md"
@@ -13,9 +13,9 @@ authors = [{name = "David L. F. Gaden", email = "d.gaden@schemaxis.io"}]
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "COPYRIGHT", "LICENSES/*"]
 keywords = ["workflow", "automation", "ai-agents", "paraview", "freecad", "gmsh",
-            "blender", "cfd", "cad", "verification", "reproducibility"]
+            "cfd", "cad", "verification", "reproducibility"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
@@ -23,19 +23,16 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Visualization",
-    "Topic :: Multimedia :: Graphics :: 3D Modeling",
     "Topic :: Software Development :: Build Tools",
 ]
-dependencies = []
+dependencies = ["schemaxis-core==0.1.2", "schemaxis-adaptors==0.1.2"]
 
 [project.optional-dependencies]
-yaml = ["ruamel.yaml>=0.18.6,<0.19"]
+studio = []
+yaml = ["schemaxis-core[yaml]==0.1.2"]
 test = ["jsonschema"]
 
 [project.urls]
@@ -46,25 +43,16 @@ Issues = "https://github.com/schemaxis/schemaxis/issues"
 Changelog = "https://github.com/schemaxis/schemaxis/blob/main/CHANGELOG.md"
 
 [project.scripts]
-schemaxis = "schemaxis.__main__:console_main"
+schemaxis = "schemaxis_core.__main__:main"
 schemaxis-viewer = "schemaxis_viewer.__main__:main"
+schemaxis-studio = "schemaxis_studio.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["schemaxis", "schemaxis.*", "schemaxis_viewer", "schemaxis_viewer.*"]
-exclude = ["schemaxis.studio_ui.tests*"]
+include = ["schemaxis_viewer", "schemaxis_viewer.*", "schemaxis_studio", "schemaxis_studio.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-schemaxis_viewer = ["web/*.html", "web/*.css", "web/*.mjs"]
-schemaxis = ["*.json", "*.txt",
-             "adaptors/*/studio.json", "adaptors/*/guidance.json", "adaptors/*/studio/templates/*.json",
-             "adaptors/*/uxp/*.html", "adaptors/*/uxp/*.js", "adaptors/*/uxp/*.json",
-             "studio_ui/help/*.json", "studio_ui/*.html", "studio_ui/**/*.mjs", "studio_ui/**/*.css", "studio_ui/**/*.svg"]
-"*" = ["*.json", "*.txt"]
-"schemaxis.adaptors.paraview" = ["paraview_extensions/*.json"]
-"schemaxis.adaptors.paraview.mvp" = ["package.json", "capabilities/*.json", "native/*.json", "native/*.txt", "native/*.md"]
-"schemaxis.adaptors.fixture_geo" = ["package.json", "capabilities/*.json"]
-
-[tool.setuptools.exclude-package-data]
-"*" = ["studio_ui/tests/*", "studio_ui/tests/**/*", "tests/*", "tests/**/*"]
+schemaxis_viewer = ["web/*.html", "web/*.css", "web/*.mjs", "explorer/*.html", "explorer/*.css", "explorer/*.mjs"]
+schemaxis_studio = ["web/*.html", "web/editor/*.mjs", "web/lib/*.mjs", "web/shell/*.mjs", "web/windows/*.mjs",
+                    "web/styles/*.css", "web/assets/*.svg"]

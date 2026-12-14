@@ -36,6 +36,15 @@ function modal(className, onEscape) {
   return {dialog, close: () => backdrop.remove()};
 }
 
+// A message with one button to close it; `body` is a node or text.
+export function noticeDialog(title, body) {
+  const {dialog, close} = modal('notice', () => close());
+  const ok = textButton('Close', () => close(), {class: 'button primary'});
+  dialog.append(h('header', {}, h('h2', {}, title)), h('div', {class: 'body'}, body),
+    h('footer', {}, h('div', {class: 'spacer'}), ok));
+  ok.focus();
+}
+
 export function confirmDialog(title, text, confirm = 'OK') {
   return new Promise(resolve => {
     const done = value => {

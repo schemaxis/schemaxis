@@ -76,7 +76,7 @@ export class Sidebar {
     const row = h('div', {class: 'tree-row' + (current === node.key ? ' current' : ''), role: 'treeitem', title: node.key,
       onClick: () => app.setFolder(node.key)},
       twisty, icon(open ? 'folderOpen' : 'folder', 15), h('span', {class: 'name'}, node.name),
-      h('span', {class: 'count'}, counts.get(node.key) || 0));
+      app.suspectMarker(node.suspect), h('span', {class: 'count'}, counts.get(node.key) || 0));
     const item = h('li', {}, row);
     if (open && node.children.length) item.append(h('ul', {class: 'tree'}, node.children.map(child => this.treeNode(child, counts, current))));
     return item;

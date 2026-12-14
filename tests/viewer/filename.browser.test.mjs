@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {readdir,readFile,mkdir} from 'node:fs/promises';
 import {join,relative} from 'node:path';
-import {launch} from '../../src/schemaxis/studio_ui/tests/fixtures/editor/cdp.mjs';
+import {launch} from '../browser/cdp.mjs';
 const root=fileURLToPath(new URL('../../src/schemaxis_viewer/web/',import.meta.url));
 async function choose(s,key,value){await s.evaluate(`(()=>{const n=document.querySelector('[aria-label="Filename '+${JSON.stringify(key)}+'"]');n.value=${JSON.stringify(JSON.stringify(value))};n.dispatchEvent(new Event('change'));})()`);}
 const count=s=>s.evaluate('artifactViewer.groups.reduce((n,g)=>n+g.items.length,0)');

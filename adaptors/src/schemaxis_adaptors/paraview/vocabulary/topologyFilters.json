@@ -1,0 +1,203 @@
+{
+ "extractBlock": {
+  "native": "ExtractBlock",
+  "meaning": "Keep chosen blocks of a multi-block input, such as the internal mesh or a patch of an OpenFOAM case, and drop the rest.",
+  "search": ["block", "patch", "internal mesh", "region", "select block", "extract patch", "Extract Block"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "selectors": {"type": "names", "sets": "Selectors", "required": true, "meaning": "The blocks to keep, each as a path in the input's block hierarchy, such as /Root/internalMesh or /Root/boundary/walls."}
+  }
+ },
+ "group": {
+  "native": "GroupDatasets",
+  "meaning": "Put several datasets side by side as the named blocks of one multi-block dataset, without joining them.",
+  "search": ["group", "combine", "multi-block", "collection", "name blocks", "Group Datasets"],
+  "inputs": {"input": {"sets": "Input"}},
+  "options": {
+   "names": {"type": "names", "sets": "BlockNames", "meaning": "The name of each block, one per input in the order of the inputs. Without it, each block is named after its input."}
+  }
+ },
+ "merge": {
+  "native": "MergeBlocks",
+  "meaning": "Join all the blocks of a multi-block input into one mesh.",
+  "search": ["merge", "combine blocks", "flatten", "multi-block", "single mesh", "Merge Blocks"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "mergePoints": {"type": "boolean", "sets": "MergePoints", "meaning": "Whether points at the same place in different blocks become one point, which joins the blocks where they touch."}
+  }
+ },
+ "append": {
+  "native": "AppendDatasets",
+  "meaning": "Join several datasets into one mesh without merging points. As a polygonal mesh it keeps only the polygonal inputs (surfaces and lines) and drops the others; as an unstructured grid it keeps every input.",
+  "search": ["append", "combine", "join meshes", "concatenate", "union", "Append Datasets"],
+  "inputs": {"input": {"sets": "Input"}},
+  "options": {
+   "output": {"type": "choice", "choices": ["Polygonal Mesh", "Unstructured Grid"], "sets": "OutputDataSetType", "meaning": "The kind of mesh the result is. A polygonal mesh can hold only surfaces and lines, and what a polygonal mesh cannot hold is left out."}
+  }
+ },
+ "surface": {
+  "native": "ExtractSurface",
+  "meaning": "Keep only the outer surface of a mesh, as polygons.",
+  "search": ["surface", "skin", "boundary", "outer surface", "outline of volume", "Extract Surface"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "subdivision": {"type": "integer", "sets": "NonlinearSubdivisionLevel", "meaning": "How many times each face of a higher-order cell is split into straight triangles, so that a curved face keeps its shape. Linear cells are not affected."}
+  }
+ },
+ "streamTracer": {
+  "native": "StreamTracerWithCustomSource",
+  "meaning": "Follow a vector field from the points of a seed mesh and give the paths as lines.",
+  "search": ["streamline", "stream tracer", "path line", "flow lines", "trace", "seed", "Stream Tracer With Custom Source"],
+  "inputs": {"input": "Input", "seed": "SeedSource"},
+  "fixed": {"InterpolatorType": "Interpolator with Cell Locator"},
+  "options": {
+   "vectors": {"type": "field", "sets": "Vectors", "required": true, "meaning": "The vector field to follow, as [POINTS, name]."},
+   "direction": {"type": "choice", "choices": ["FORWARD", "BACKWARD", "BOTH"], "sets": "IntegrationDirection", "meaning": "Whether to follow the field downstream, upstream or both ways from each seed."},
+   "maximumLength": {"type": "number", "sets": "MaximumStreamlineLength", "meaning": "The longest a path may be, in the input's units. It has no usable default: without a value ParaView gives no paths.", "required": true},
+   "maximumSteps": {"type": "integer", "sets": "MaximumSteps", "meaning": "The most steps taken along one path."},
+   "initialStep": {"type": "number", "sets": "InitialStepLength", "meaning": "The length of the first step along a path, in the units of the step setting."}
+  }
+ },
+ "tube": {
+  "native": "Tube",
+  "meaning": "Wrap lines in a tube of surface, so that they show as solid pipes.",
+  "search": ["tube", "pipe", "thicken lines", "streamline tube", "line to surface", "Tube"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "radius": {"type": "number", "sets": "Radius", "meaning": "The radius of the tube, in the input's units."},
+   "sides": {"type": "integer", "sets": "NumberofSides", "meaning": "How many flat sides the tube's cross-section has."},
+   "capping": {"type": "boolean", "sets": "Capping", "meaning": "Whether the ends of each tube are closed with a cap."}
+  }
+ },
+ "clean": {
+  "native": "Clean",
+  "meaning": "Merge points that lie together in a surface or line mesh, and remove the cells that this collapses.",
+  "search": ["clean", "merge points", "duplicate points", "weld", "degenerate cells", "tolerance", "Clean"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "mergePoints": {"type": "boolean", "sets": "PointMerging", "meaning": "Whether points that coincide become one point."},
+   "tolerance": {"type": "number", "sets": "Tolerance", "meaning": "How close two points must be to become one, as a fraction of the size of the input."},
+   "absolute": {"type": "boolean", "sets": "ToleranceIsAbsolute", "meaning": "Whether the absolute tolerance is used in place of the fraction of the input's size."},
+   "absoluteTolerance": {"type": "number", "sets": "AbsoluteTolerance", "meaning": "How close two points must be to become one, as a distance in the input's units."}
+  }
+ },
+ "cleanGrid": {
+  "native": "CleantoGrid",
+  "meaning": "Merge points that lie together in any mesh and give an unstructured grid.",
+  "search": ["clean to grid", "merge points", "duplicate points", "unstructured grid", "weld", "Clean to Grid"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "tolerance": {"type": "number", "sets": "Tolerance", "meaning": "How close two points must be to become one, as a fraction of the size of the input."},
+   "removeUnusedPoints": {"type": "boolean", "sets": "RemovePointsWithoutCells", "meaning": "Whether points that no cell uses are dropped."}
+  }
+ },
+ "delaunay3D": {
+  "native": "Delaunay3D",
+  "meaning": "Fill the points of the input with tetrahedra, the Delaunay triangulation of the points.",
+  "search": ["delaunay", "tetrahedralize", "point cloud to volume", "triangulation", "convex hull", "Delaunay 3D"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "alpha": {"type": "number", "sets": "Alpha", "meaning": "Drops the tetrahedra whose circumscribed sphere is larger than this radius. Zero keeps them all."},
+   "tolerance": {"type": "number", "sets": "Tolerance", "meaning": "How close two points must be to count as one, as a fraction of the size of the input."}
+  }
+ },
+ "delaunay2D": {
+  "native": "Delaunay2D",
+  "meaning": "Join the points of the input into triangles lying in one plane, the Delaunay triangulation of the points.",
+  "search": ["delaunay", "triangulate points", "point cloud to surface", "triangulation", "Delaunay 2D"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "alpha": {"type": "number", "sets": "Alpha", "meaning": "Drops the triangles whose circumscribed circle is larger than this radius. Zero keeps them all."},
+   "tolerance": {"type": "number", "sets": "Tolerance", "meaning": "How close two points must be to count as one, as a fraction of the size of the input."}
+  }
+ },
+ "connectivity": {
+  "native": "Connectivity",
+  "meaning": "Find the separate connected pieces of a mesh, and keep all of them, the largest, or the one nearest a point.",
+  "search": ["connectivity", "connected regions", "islands", "largest region", "separate pieces", "Connectivity"],
+  "inputs": {"input": "Input"},
+  "fixed": {"ColorRegions": 0},
+  "options": {
+   "mode": {"type": "choice", "choices": ["Extract All Regions", "Extract Largest Region", "Extract Closest Point Region"], "sets": "ExtractionMode", "meaning": "Which connected pieces to keep."},
+   "closestPoint": {"type": "vector", "sets": "ClosestPoint", "meaning": "The point whose nearest piece is kept when the mode is Extract Closest Point Region."}
+  }
+ },
+ "decimate": {
+  "native": "Decimate",
+  "meaning": "Reduce the number of triangles of a surface by removing points that change its shape least.",
+  "search": ["decimate", "simplify", "reduce triangles", "coarsen surface", "mesh reduction", "Decimate"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "reduction": {"type": "number", "sets": "TargetReduction", "meaning": "The fraction of the triangles to remove, from 0 to 1."},
+   "preserveTopology": {"type": "boolean", "sets": "PreserveTopology", "meaning": "Whether the surface keeps its holes and connections, which can stop it reaching the reduction asked for."}
+  }
+ },
+ "smooth": {
+  "native": "Smooth",
+  "meaning": "Move each point of a surface toward the average of its neighbours, to even out the mesh.",
+  "search": ["smooth", "laplacian", "relax", "even out mesh", "denoise surface", "Smooth"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "iterations": {"type": "integer", "sets": "NumberofIterations", "meaning": "How many times the points are moved."},
+   "convergence": {"type": "number", "sets": "Convergence", "meaning": "Stops early when no point moves by more than this fraction of the surface's size. Zero never stops early."}
+  }
+ },
+ "resample": {
+  "native": "ResampleWithDataset",
+  "meaning": "Read the fields of one input at the points of another mesh, so that the mesh carries them.",
+  "search": ["resample", "probe", "interpolate", "sample onto mesh", "map data", "Resample With Dataset"],
+  "inputs": {"input": "SourceDataArrays", "mesh": "DestinationMesh"},
+  "options": {
+   "passPointArrays": {"type": "boolean", "sets": "PassPointArrays", "meaning": "Whether the point fields of the mesh are kept on the result beside the sampled ones."},
+   "passCellArrays": {"type": "boolean", "sets": "PassCellArrays", "meaning": "Whether the cell fields of the mesh are kept on the result beside the sampled ones."},
+   "categorical": {"type": "boolean", "sets": "CategoricalData", "meaning": "Whether the sampled fields are labels, so that the value of the nearest cell is taken and never an average."}
+  }
+ },
+ "featureEdges": {
+  "native": "FeatureEdges",
+  "meaning": "Give the edges of a surface that matter to its shape, as lines: its boundary, sharp creases, and edges shared by three or more faces.",
+  "search": ["feature edges", "sharp edges", "crease", "outline", "boundary edges", "Feature Edges"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "boundary": {"type": "boolean", "sets": "BoundaryEdges", "meaning": "Whether the edges that belong to one face only are given."},
+   "feature": {"type": "boolean", "sets": "FeatureEdges", "meaning": "Whether the edges where the surface bends by more than the angle are given."},
+   "manifold": {"type": "boolean", "sets": "ManifoldEdges", "meaning": "Whether the edges shared by exactly two faces are all given."},
+   "nonManifold": {"type": "boolean", "sets": "NonManifoldEdges", "meaning": "Whether the edges shared by three or more faces are given."},
+   "angle": {"type": "number", "sets": "FeatureAngle", "meaning": "The angle in degrees between two faces beyond which the edge between them is a crease."}
+  }
+ },
+ "extractSubset": {
+  "native": "ExtractSubset",
+  "meaning": "Keep a block of an image or structured grid, by index range, optionally every few cells.",
+  "search": ["subset", "crop", "voi", "volume of interest", "extent", "sub-sample", "Extract Subset"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "extent": {"type": "extent", "sets": "VOI", "required": true, "meaning": "The index range to keep, as [iMin, iMax, jMin, jMax, kMin, kMax], limits included."},
+   "rateI": {"type": "integer", "sets": "SampleRateI", "meaning": "Keep every this many points along i."},
+   "rateJ": {"type": "integer", "sets": "SampleRateJ", "meaning": "Keep every this many points along j."},
+   "rateK": {"type": "integer", "sets": "SampleRateK", "meaning": "Keep every this many points along k."},
+   "includeBoundary": {"type": "boolean", "sets": "IncludeBoundary", "meaning": "Whether the last index is kept when the sample rate skips past it."}
+  }
+ },
+ "triangulate": {
+  "native": "Triangulate",
+  "meaning": "Cut every polygon of a surface into triangles.",
+  "search": ["triangulate", "triangles", "split quads", "polygons to triangles", "Triangulate"],
+  "inputs": {"input": "Input"},
+  "options": {}
+ },
+ "edges": {
+  "native": "ExtractEdges",
+  "meaning": "Give the edges of every cell of the input as lines, each shared edge once.",
+  "search": ["edges", "wireframe", "cell edges", "mesh lines", "outline cells", "Extract Edges"],
+  "inputs": {"input": "Input"},
+  "options": {}
+ },
+ "appendGeometry": {
+  "native": "AppendGeometry",
+  "meaning": "Join the surfaces of several datasets into one polygonal mesh, keeping every point and joining nothing.",
+  "search": ["append geometry", "combine surfaces", "join polygon meshes", "concatenate surfaces", "Append Geometry"],
+  "inputs": {"input": {"sets": "Input"}},
+  "options": {}
+ }
+}

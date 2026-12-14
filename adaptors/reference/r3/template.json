@@ -1,0 +1,17 @@
+{
+ "version": "schemaxis.workflow/2",
+ "definitions": {"case": "coupe/coupe.foam", "field": "U", "direction": [0, 1, 0]},
+ "settings": {"time": 1, "position": 0},
+ "stages": [
+  {"id": "view", "document": {
+    "version": "schemaxis/1",
+    "time": {"$expr": "time"},
+    "nodes": [
+     {"id": "case", "filter": "readOpenFOAM", "options": {"file": {"$expr": "case"}, "cellArrays": ["U", "p"]}},
+     {"id": "cut", "filter": "slice", "inputs": {"input": "case"},
+      "options": {"origin": [0, {"$expr": "position"}, 1], "normal": [0, 1, 0]}},
+     {"id": "integral", "filter": "integrate", "inputs": {"input": "cut"}}],
+    "scenes": [{"id": "picture", "geometry": ["cut"], "colour": {"$expr": "field"},
+                "camera": {"direction": {"$expr": "direction"}, "up": [0, 0, 1]}}]}}
+ ]
+}

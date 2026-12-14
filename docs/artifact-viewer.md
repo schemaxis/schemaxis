@@ -65,6 +65,14 @@ uses the rest of the window and resizing thumbnails never moves the slider.
   `axis` for X | Y | Z; panes are linked to one slider or stepped separately.
 - **3D** draws images with known companion corners in place, with STL/OBJ models.
   Each sequence is a stack with its own slider; clicking a slice inspects it.
+  **Pick point** reads the nearest shown slice or model surface under the next
+  click, in the data's coordinates, names the file it lies on and copies the
+  full-precision triple as `[x, y, z]` (the table shows ten significant digits).
+  **Box** takes two such clicks as opposite corners (rotate freely between them)
+  and lists the axis-aligned `min` and `max`; its outline stays in the scene,
+  and clicking the outline selects it. Esc cancels a pick in progress; finished
+  boxes stay until removed or the collection is closed.
+  Picking is unavailable while no slice or model is shown.
 
 Properties come from five sources, shown beside each value: file facts (type,
 folder), Schemaxis filenames, automatic sequences, filename patterns and companion
@@ -113,6 +121,17 @@ between **Folders**, **Filters** and **Recent**; the menu button collapses it.
 Recent-run restoration checks the retained publication digests before opening
 the collection again. **Expand** fills the Studio window and **Close** closes the
 Results tab after confirmation.
+
+An embedding page of the same origin can ask for a point and draw boxes. It posts
+`{type: 'artifact-pick-request', id, kind: 'point', label}`; the viewer opens 3D
+in Pick point mode and answers `{type: 'artifact-pick', id, point, source}`, or
+`{type: 'artifact-pick-cancel', id, reason?}` on Esc, on leaving 3D, or when
+nothing can be picked or another kind is asked for. A request waits while metadata
+and models load, and is refused with a reason if nothing shown can then be picked.
+`{type: 'artifact-overlays', overlays: [{id, kind: 'box', label, min, max}]}`
+replaces the page's boxes, and clicking one of their outlines posts
+`{type: 'artifact-overlay-select', id}` with the page's own id; boxes picked in the
+viewer are kept apart from the page's ids and send nothing.
 
 `--no-browser` prints the session URL without opening it; `--port PORT` chooses a
 port. The complete `schemaxis_viewer` source directory can also be copied and run
@@ -342,6 +361,11 @@ and the artifact SHA-256 must match. Conflicting companions disable placement.
 Foreign sidecars remain ordinary files. Import warnings explain rejected
 metadata in the context panel. A checked sidecar is not a verification of the
 whole Schemaxis run or its publication manifest.
+
+Explorer marks a folder with a suspect run record in the folder tree and in
+the Files view. Select the warning for details. The folder remains browsable.
+Explorer and Classic show the full digits of integer sweep values in browsers
+with JSON source-text support.
 
 Spatial textures require `spatial.state: "known"`,
 `mapping: "pixel-edge-rays-to-slice-plane"`, ordered finite, convex, coplanar

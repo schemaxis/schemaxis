@@ -1,0 +1,1256 @@
+{
+ "about": "Run folders written by the Schemaxis core, as the viewer reads them: the same cases for src/schemaxis_viewer/runs.py and explorer/runs.mjs. files are the folder's files and folders any folders besides their parents; run.json holds text, or record as JSON. expected is null for a folder that is not a run. suspects are folders whose run.json cannot be read as a run record: files maps each path to its text, signs what marks it as a run that went wrong.",
+ "cases": [
+  {
+   "name": "a complete run lists what its jobs published under outputs/, a folder as one publication",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "complete",
+    "written": "2026-12-01T10:00:00Z",
+    "template": {},
+    "parameters": null,
+    "plan": {
+     "sweeps": [
+      {
+       "id": "/settings/n",
+       "length": 2
+      },
+      {
+       "id": "/definitions/shape",
+       "length": 2
+      }
+     ],
+     "states": 4,
+     "runOrder": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "jobs": [
+      {
+       "id": "aaaaaaaaaaaa",
+       "stage": "view",
+       "states": [
+        0,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "n": -2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": -2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        },
+        {
+         "n": 2,
+         "shape": [
+          [
+           4
+          ],
+          [
+           5,
+           6
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "id": "bbbbbbbbbbbb",
+       "stage": "mesh",
+       "states": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "height": 5
+       },
+       "sweepValues": [
+        {
+         "height": 5
+        }
+       ]
+      },
+      {
+       "id": "cccccccccccc",
+       "stage": "view",
+       "states": [
+        1
+       ],
+       "needs": {},
+       "properties": {
+        "n": 2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": 2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "applications": {},
+    "jobs": {
+     "aaaaaaaaaaaa": {
+      "stage": "view",
+      "folder": "jobs/view-aaaaaaaaaaaa",
+      "states": [
+       0,
+       3
+      ],
+      "outputs": {
+       "picture": {
+        "path": "jobs/view-aaaaaaaaaaaa/picture.png",
+        "published": "outputs/view/picture__n_-2__shape_0.png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "metadata": "outputs/view/picture__n_-2__shape_0.png.metadata.json"
+       },
+       "escape": {
+        "path": "jobs/view-aaaaaaaaaaaa/x.txt",
+        "published": "jobs/view-aaaaaaaaaaaa/x.txt"
+       },
+       "climb": {
+        "published": "outputs/../inputs/abc/input.txt"
+       },
+       "gone": {
+        "published": "outputs/view/gone__n_-2.txt"
+       }
+      }
+     },
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     }
+    },
+    "states": [],
+    "summary": {}
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": "complete",
+     "written": "2026-12-01T10:00:00Z",
+     "finished": 2,
+     "planned": 3,
+     "pending": 0,
+     "fault": null,
+     "problem": "2 job output(s) in the record could not be read · Missing publication outputs/view/gone__n_-2.txt"
+    },
+    "publications": [
+     {
+      "publication": "outputs/mesh/case__height_5",
+      "output": "case",
+      "stage": "mesh",
+      "properties": {
+       "height": 5
+      },
+      "sweepValues": [
+       {
+        "height": 5
+       }
+      ],
+      "metadata": null,
+      "folder": true
+     },
+     {
+      "publication": "outputs/view/picture__n_-2__shape_0.png",
+      "output": "picture",
+      "stage": "view",
+      "properties": {
+       "n": -2,
+       "shape": 0
+      },
+      "sweepValues": [
+       {
+        "n": -2,
+        "shape": [
+         [
+          1,
+          2
+         ],
+         [
+          3
+         ]
+        ]
+       },
+       {
+        "n": 2,
+        "shape": [
+         [
+          4
+         ],
+         [
+          5,
+          6
+         ]
+        ]
+       }
+      ],
+      "metadata": "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+      "folder": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "a running run written long ago lists what has finished and says running, with the time",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "running",
+    "written": "2026-11-01T08:30:00Z",
+    "template": {},
+    "parameters": null,
+    "plan": {
+     "sweeps": [
+      {
+       "id": "/settings/n",
+       "length": 2
+      },
+      {
+       "id": "/late",
+       "length": null
+      }
+     ],
+     "states": 4,
+     "runOrder": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "jobs": [
+      {
+       "id": "aaaaaaaaaaaa",
+       "stage": "view",
+       "states": [
+        0,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "n": -2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": -2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        },
+        {
+         "n": 2,
+         "shape": [
+          [
+           4
+          ],
+          [
+           5,
+           6
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "id": "bbbbbbbbbbbb",
+       "stage": "mesh",
+       "states": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "height": 5
+       },
+       "sweepValues": [
+        {
+         "height": 5
+        }
+       ]
+      },
+      {
+       "id": "cccccccccccc",
+       "stage": "view",
+       "states": [
+        1
+       ],
+       "needs": {},
+       "properties": {
+        "n": 2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": 2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "applications": {},
+    "jobs": {
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     }
+    },
+    "states": [],
+    "summary": {}
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": "running",
+     "written": "2026-11-01T08:30:00Z",
+     "finished": 1,
+     "planned": 3,
+     "pending": 1,
+     "fault": null,
+     "problem": null
+    },
+    "publications": [
+     {
+      "publication": "outputs/mesh/case__height_5",
+      "output": "case",
+      "stage": "mesh",
+      "properties": {
+       "height": 5
+      },
+      "sweepValues": [
+       {
+        "height": 5
+       }
+      ],
+      "metadata": null,
+      "folder": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "a failed run keeps what it published and gives its fault",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "failed",
+    "written": "2026-12-01T10:00:00Z",
+    "template": {},
+    "parameters": null,
+    "plan": {
+     "sweeps": [
+      {
+       "id": "/settings/n",
+       "length": 2
+      },
+      {
+       "id": "/definitions/shape",
+       "length": 2
+      }
+     ],
+     "states": 4,
+     "runOrder": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "jobs": [
+      {
+       "id": "aaaaaaaaaaaa",
+       "stage": "view",
+       "states": [
+        0,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "n": -2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": -2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        },
+        {
+         "n": 2,
+         "shape": [
+          [
+           4
+          ],
+          [
+           5,
+           6
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "id": "bbbbbbbbbbbb",
+       "stage": "mesh",
+       "states": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "height": 5
+       },
+       "sweepValues": [
+        {
+         "height": 5
+        }
+       ]
+      },
+      {
+       "id": "cccccccccccc",
+       "stage": "view",
+       "states": [
+        1
+       ],
+       "needs": {},
+       "properties": {
+        "n": 2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": 2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "applications": {},
+    "jobs": {
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     }
+    },
+    "states": [],
+    "summary": {},
+    "fault": {
+     "code": "JOB_FAILED",
+     "message": "the solver stopped",
+     "location": ""
+    }
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": "failed",
+     "written": "2026-12-01T10:00:00Z",
+     "finished": 1,
+     "planned": 3,
+     "pending": 0,
+     "fault": "the solver stopped",
+     "problem": null
+    },
+    "publications": [
+     {
+      "publication": "outputs/mesh/case__height_5",
+      "output": "case",
+      "stage": "mesh",
+      "properties": {
+       "height": 5
+      },
+      "sweepValues": [
+       {
+        "height": 5
+       }
+      ],
+      "metadata": null,
+      "folder": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "an empty folder the record names is a publication; one it names that is gone is not",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "complete",
+    "written": "2026-12-01T10:00:00Z",
+    "template": {},
+    "parameters": null,
+    "plan": {
+     "sweeps": [
+      {
+       "id": "/settings/n",
+       "length": 2
+      },
+      {
+       "id": "/definitions/shape",
+       "length": 2
+      }
+     ],
+     "states": 4,
+     "runOrder": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "jobs": [
+      {
+       "id": "aaaaaaaaaaaa",
+       "stage": "view",
+       "states": [
+        0,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "n": -2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": -2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        },
+        {
+         "n": 2,
+         "shape": [
+          [
+           4
+          ],
+          [
+           5,
+           6
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "id": "bbbbbbbbbbbb",
+       "stage": "mesh",
+       "states": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "height": 5
+       },
+       "sweepValues": [
+        {
+         "height": 5
+        }
+       ]
+      },
+      {
+       "id": "cccccccccccc",
+       "stage": "view",
+       "states": [
+        1
+       ],
+       "needs": {},
+       "properties": {
+        "n": 2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": 2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "applications": {},
+    "jobs": {
+     "aaaaaaaaaaaa": {
+      "stage": "view",
+      "folder": "jobs/view-aaaaaaaaaaaa",
+      "states": [
+       0,
+       3
+      ],
+      "outputs": {
+       "picture": {
+        "path": "jobs/view-aaaaaaaaaaaa/picture.png",
+        "published": "outputs/view/picture__n_-2__shape_0.png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "metadata": "outputs/view/picture__n_-2__shape_0.png.metadata.json"
+       },
+       "escape": {
+        "path": "jobs/view-aaaaaaaaaaaa/x.txt",
+        "published": "jobs/view-aaaaaaaaaaaa/x.txt"
+       },
+       "climb": {
+        "published": "outputs/../inputs/abc/input.txt"
+       },
+       "gone": {
+        "published": "outputs/view/gone__n_-2.txt"
+       }
+      }
+     },
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     },
+     "dddddddddddd": {
+      "stage": "mesh",
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_7"
+       }
+      }
+     }
+    },
+    "states": [],
+    "summary": {}
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "folders": [
+    "outputs/mesh/case__height_7"
+   ],
+   "expected": {
+    "state": {
+     "status": "complete",
+     "written": "2026-12-01T10:00:00Z",
+     "finished": 3,
+     "planned": 3,
+     "pending": 0,
+     "fault": null,
+     "problem": "2 job output(s) in the record could not be read · Missing publication outputs/view/gone__n_-2.txt"
+    },
+    "publications": [
+     {
+      "publication": "outputs/mesh/case__height_5",
+      "output": "case",
+      "stage": "mesh",
+      "properties": {
+       "height": 5
+      },
+      "sweepValues": [
+       {
+        "height": 5
+       }
+      ],
+      "metadata": null,
+      "folder": true
+     },
+     {
+      "publication": "outputs/mesh/case__height_7",
+      "output": "case",
+      "stage": "mesh",
+      "properties": null,
+      "sweepValues": null,
+      "metadata": null,
+      "folder": true
+     },
+     {
+      "publication": "outputs/view/picture__n_-2__shape_0.png",
+      "output": "picture",
+      "stage": "view",
+      "properties": {
+       "n": -2,
+       "shape": 0
+      },
+      "sweepValues": [
+       {
+        "n": -2,
+        "shape": [
+         [
+          1,
+          2
+         ],
+         [
+          3
+         ]
+        ]
+       },
+       {
+        "n": 2,
+        "shape": [
+         [
+          4
+         ],
+         [
+          5,
+          6
+         ]
+        ]
+       }
+      ],
+      "metadata": "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+      "folder": false
+     }
+    ]
+   }
+  },
+  {
+   "name": "a run.json that cannot be read leaves the folder ordinary, whatever is beside it",
+   "text": "{\n \"version\": \"schemaxis.run/1\",\n \"status\": \"complete\",\n \"written\": \"2026-12-01T10:00:00Z\",\n \"template\": {},\n \"parameters\": null,\n \"plan\": {\n  \"sweeps\": [\n   {\n    \"id\": \"/settings/n\",\n    \"length\": 2\n   },\n   {\n    \"id\": \"/definitions/shape\",\n    \"length\": 2\n   }\n  ],\n  \"states\": 4,\n  \"runOrder\": [\n   0,\n   1,\n   2,\n   3\n  ],\n  \"jobs\": [\n   {\n    \"id\": \"aaaaaaaaaaaa\",\n    \"stage\": \"view\",\n    \"states\": [\n     0,\n     3\n    ],\n    \"needs\": {},\n    \"properties\": {\n     \"n\": -2,\n     \"shape\": 0\n    },\n    \"sweepValues\": [\n     {\n      \"n\": -2,\n      \"shape\": [\n       [\n        1,\n        2\n       ],\n       [\n        3\n       ]\n      ]\n     },\n     {\n      \"n\": 2,\n      \"shape\": [\n       [\n    ",
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": null
+  },
+  {
+   "name": "a record without jobs shows no publication and says so",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "running"
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": "running",
+     "written": null,
+     "finished": null,
+     "planned": null,
+     "pending": 0,
+     "fault": null,
+     "problem": "the record lists no jobs, so no publication can be shown"
+    },
+    "publications": []
+   }
+  },
+  {
+   "name": "a record without a plan lists its publications without sweep values",
+   "record": {
+    "version": "schemaxis.run/1",
+    "jobs": {
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     }
+    }
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": null,
+     "written": null,
+     "finished": 1,
+     "planned": null,
+     "pending": 0,
+     "fault": null,
+     "problem": "the record has no plan, so sweep values come from metadata files"
+    },
+    "publications": [
+     {
+      "publication": "outputs/mesh/case__height_5",
+      "output": "case",
+      "stage": "mesh",
+      "properties": null,
+      "sweepValues": null,
+      "metadata": null,
+      "folder": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "a record of another version leaves the folder ordinary",
+   "record": {
+    "version": "something else",
+    "jobs": {
+     "aaaaaaaaaaaa": {
+      "stage": "view",
+      "folder": "jobs/view-aaaaaaaaaaaa",
+      "states": [
+       0,
+       3
+      ],
+      "outputs": {
+       "picture": {
+        "path": "jobs/view-aaaaaaaaaaaa/picture.png",
+        "published": "outputs/view/picture__n_-2__shape_0.png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "metadata": "outputs/view/picture__n_-2__shape_0.png.metadata.json"
+       },
+       "escape": {
+        "path": "jobs/view-aaaaaaaaaaaa/x.txt",
+        "published": "jobs/view-aaaaaaaaaaaa/x.txt"
+       },
+       "climb": {
+        "published": "outputs/../inputs/abc/input.txt"
+       },
+       "gone": {
+        "published": "outputs/view/gone__n_-2.txt"
+       }
+      }
+     },
+     "bbbbbbbbbbbb": {
+      "stage": "mesh",
+      "states": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "outputs": {
+       "case": {
+        "published": "outputs/mesh/case__height_5",
+        "metadata": "outputs/mesh/other.metadata.json"
+       }
+      }
+     }
+    }
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": null
+  },
+  {
+   "name": "unreadable text in an ordinary folder leaves it ordinary",
+   "text": "{not json",
+   "files": [
+    "notes/a.txt"
+   ],
+   "expected": null
+  },
+  {
+   "name": "a record whose jobs map is not a map shows no publication, even with outputs/ beside it",
+   "record": {
+    "version": "schemaxis.run/1",
+    "status": "complete",
+    "written": "2026-12-01T10:00:00Z",
+    "template": {},
+    "parameters": null,
+    "plan": {
+     "sweeps": [
+      {
+       "id": "/settings/n",
+       "length": 2
+      },
+      {
+       "id": "/definitions/shape",
+       "length": 2
+      }
+     ],
+     "states": 4,
+     "runOrder": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "jobs": [
+      {
+       "id": "aaaaaaaaaaaa",
+       "stage": "view",
+       "states": [
+        0,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "n": -2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": -2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        },
+        {
+         "n": 2,
+         "shape": [
+          [
+           4
+          ],
+          [
+           5,
+           6
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "id": "bbbbbbbbbbbb",
+       "stage": "mesh",
+       "states": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "needs": {},
+       "properties": {
+        "height": 5
+       },
+       "sweepValues": [
+        {
+         "height": 5
+        }
+       ]
+      },
+      {
+       "id": "cccccccccccc",
+       "stage": "view",
+       "states": [
+        1
+       ],
+       "needs": {},
+       "properties": {
+        "n": 2,
+        "shape": 0
+       },
+       "sweepValues": [
+        {
+         "n": 2,
+         "shape": [
+          [
+           1,
+           2
+          ],
+          [
+           3
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "applications": {},
+    "jobs": [
+     "not",
+     "a",
+     "map"
+    ],
+    "states": [],
+    "summary": {}
+   },
+   "files": [
+    "jobs/view-aaaaaaaaaaaa/picture.png",
+    "jobs/view-aaaaaaaaaaaa/picture.png.metadata.json",
+    "jobs/view-aaaaaaaaaaaa/x.txt",
+    "jobs/view-aaaaaaaaaaaa.log",
+    "inputs/abc/input.txt",
+    "outputs/view/picture__n_-2__shape_0.png",
+    "outputs/view/picture__n_-2__shape_0.png.metadata.json",
+    "outputs/mesh/case__height_5/system/controlDict",
+    "outputs/mesh/case__height_5/constant/polyMesh/points",
+    "outputs/mesh/other.metadata.json",
+    "outputs/view/stray.png"
+   ],
+   "expected": {
+    "state": {
+     "status": "complete",
+     "written": "2026-12-01T10:00:00Z",
+     "finished": null,
+     "planned": 3,
+     "pending": 0,
+     "fault": null,
+     "problem": "the record lists no jobs, so no publication can be shown"
+    },
+    "publications": []
+   }
+  },
+  {
+   "name": "an empty run.json beside jobs/ leaves the folder ordinary",
+   "text": "",
+   "files": [
+    "jobs/check-a/working.txt"
+   ],
+   "expected": null
+  }
+ ],
+ "suspects": [
+  {
+   "name": "a broken run.json alone",
+   "files": {
+    "run.json": "{not json",
+    "notes.txt": "x"
+   },
+   "signs": []
+  },
+  {
+   "name": "a broken run.json beside jobs/ and outputs/",
+   "files": {
+    "run.json": "{not",
+    "jobs/a.log": "x",
+    "outputs/s/a.txt": "x"
+   },
+   "signs": [
+    "layout"
+   ]
+  },
+  {
+   "name": "a record of a later version",
+   "files": {
+    "run.json": "{\"version\": \"schemaxis.run/2\", \"jobs\": {}}",
+    "a.txt": "x"
+   },
+   "signs": [
+    "named"
+   ]
+  },
+  {
+   "name": "a record cut short beside its part file",
+   "files": {
+    "run.json": "{\"version\": \"schemaxis.run/1\", \"jo",
+    "run.json.part": "{\"version\": \"schemaxis.run/1\""
+   },
+   "signs": [
+    "part",
+    "named"
+   ]
+  },
+  {
+   "name": "a part file alone",
+   "files": {
+    "run.json.part": "{\"versi",
+    "jobs/a.log": "x",
+    "outputs/s/a.txt": "x"
+   },
+   "signs": [
+    "part"
+   ]
+  },
+  {
+   "name": "no run.json at all, beside jobs/ and outputs/",
+   "files": {
+    "jobs/a.log": "x",
+    "outputs/s/a.txt": "x"
+   },
+   "signs": []
+  }
+ ]
+}

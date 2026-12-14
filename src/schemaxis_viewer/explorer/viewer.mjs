@@ -169,8 +169,9 @@ export class FileViewer {
     this.prev.disabled = this.index === 0;
     this.next.disabled = this.index >= this.list.length - 1;
     const download = this.root.querySelector('[data-role=download]');
-    download.href = mediaURL(item);
+    download.href = item.kind === 'folder' ? '' : mediaURL(item);
     download.download = item.name;
+    download.hidden = item.kind === 'folder';
     if (item.kind === 'image') {
       if (!this.zoom) {
         this.disposeContent();
@@ -196,6 +197,10 @@ export class FileViewer {
       this.content = new MeshView(this.stage, item);
     } else if (item.kind === 'pdf') {
       this.stage.append(h('iframe', {src: mediaURL(item), title: item.name}));
+    } else if (item.kind === 'folder') {
+      this.stage.append(h('div', {class: 'no-preview'}, icon('folder'),
+        h('div', {}, 'A folder the run published as one output.'),
+        h('div', {}, `${item.files ?? '?'} files · ${formatBytes(item.size)} · open the folder itself to browse them`)));
     } else {
       this.stage.append(h('div', {class: 'no-preview'}, icon('other'), h('div', {}, 'No preview for this kind of file.'),
         h('div', {}, `${item.ext ? '.' + item.ext + ' · ' : ''}${formatBytes(item.size)}`)));

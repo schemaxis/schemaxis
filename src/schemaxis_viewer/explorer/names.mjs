@@ -2,6 +2,8 @@
 // File naming: natural ordering, file kinds, companion detection and the
 // Schemaxis key-value filename format (schemaxis.artifact-name/1).
 
+import {compareNumericValues, exactInteger} from './runs.mjs';
+
 const CHUNK = /(\d+)|(\D+)/g;
 const NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:e-?[0-9]+)?$/;
 const COMPANION = /\.(?:metadata\.json|schemaxis-meta(?:\.json)?|scxmeta(?:\.json)?|METADATA)$/i;
@@ -19,7 +21,7 @@ const KINDS = {
 };
 
 export const KIND_LABELS = {image: 'Images', video: 'Videos', audio: 'Audio', mesh: '3D models', table: 'Tables',
-  pdf: 'PDF', text: 'Text', other: 'Other files'};
+  pdf: 'PDF', text: 'Text', other: 'Other files', folder: 'Folders'};
 
 export function naturalCompare(a, b) {
   const left = String(a).match(CHUNK) || [], right = String(b).match(CHUNK) || [];
@@ -28,8 +30,10 @@ export function naturalCompare(a, b) {
     if (x === y) continue;
     const dx = /^\d/.test(x), dy = /^\d/.test(y);
     if (dx && dy) {
-      const difference = Number(x) - Number(y);
-      if (difference) return difference;
+      const leftDigits = x.replace(/^0+/, ''), rightDigits = y.replace(/^0+/, '');
+      const length = leftDigits.length - rightDigits.length;
+      if (length) return length;
+      if (leftDigits !== rightDigits) return leftDigits < rightDigits ? -1 : 1;
       return x.length - y.length;
     }
     const order = x.localeCompare(y, undefined, {sensitivity: 'base'});
@@ -60,7 +64,7 @@ function scalar(raw) {
   if (NUMBER.test(raw)) {
     const value = Number(raw);
     if (!Number.isFinite(value)) throw Error('Nonfinite number');
-    return value;
+    return /^-?\d+$/.test(raw) && !Number.isSafeInteger(value) ? exactInteger(raw) : value;
   }
   if (raw === 'true') return true;
   if (raw === 'false') return false;
@@ -105,17 +109,17 @@ export function parseSchemaxisName(file) {
 }
 
 export function formatValue(value) {
+  // A nested list keeps its brackets so [[1,2],[3]] and [[1],[2,3]] differ.
+  if (Array.isArray(value) && value.some(Array.isArray)) return JSON.stringify(value);
   if (Array.isArray(value)) return value.length ? value.map(formatValue).join(', ') : '(empty list)';
   if (value === null) return 'null';
   if (value === '') return '(empty)';
+  if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
 
 export function compareValues(a, b) {
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (typeof a === 'number') return -1;
-  if (typeof b === 'number') return 1;
-  return naturalCompare(formatValue(a), formatValue(b));
+  return compareNumericValues(a, b) ?? naturalCompare(formatValue(a), formatValue(b));
 }
 
 export function formatBytes(size) {

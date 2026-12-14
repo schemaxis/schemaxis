@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "schemaxis-adaptors"
+version = "0.1.2"
+description = "The open-source Schemaxis adaptors: FreeCAD, Gmsh and ParaView"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = ["schemaxis-core>=0.1.2"]
+
+[project.entry-points."schemaxis.adaptors"]
+freecad = "schemaxis_adaptors.freecad:FreeCAD"
+gmsh = "schemaxis_adaptors.gmsh:Gmsh"
+paraview = "schemaxis_adaptors.paraview:ParaView"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"schemaxis_adaptors.paraview" = ["vocabulary/*.json"]
+"schemaxis_adaptors.freecad" = ["operations.json"]
+"schemaxis_adaptors.gmsh" = ["operations.json"]

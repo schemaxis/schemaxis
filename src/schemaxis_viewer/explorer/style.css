@@ -231,6 +231,12 @@ button.chip:hover { border-color: var(--accent); }
 .statusbar .local { display: flex; align-items: center; gap: 5px; }
 .statusbar .local::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .statusbar .busy { color: var(--accent); }
+.run-suspect { display: flex; align-items: center; gap: 5px; padding: 0 6px; border: 0; background: none; font: inherit; color: var(--warn); cursor: pointer; }
+.run-suspect:hover { text-decoration: underline; }
+.tile .caption .run-suspect, .file-list .run-suspect { display: inline-flex; vertical-align: middle; }
+.statusbar .run-state { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.statusbar .run-state[data-status=running] { color: var(--accent); }
+.statusbar .run-state[data-status=failed], .statusbar .run-state[data-status=stopped], .statusbar .run-state.warning { color: var(--warn); }
 
 /* Tiles */
 .pane { padding: 12px 16px 40px; }
@@ -403,6 +409,11 @@ button.chip:hover { border-color: var(--accent); }
 .stack-row .slider { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding-left: 20px; }
 .stack-row .slider input { flex: 1; accent-color: var(--accent); }
 .stack-row .slider span { font: 11.5px var(--font-mono); color: var(--text-2); min-width: 64px; text-align: right; }
+.space.picking canvas { cursor: crosshair; }
+.button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.pick-result .props { margin-top: 4px; }
+.pick-copy { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.pick-copy code { flex: 1; min-width: 0; font: 11.5px var(--font-mono); word-break: break-all; user-select: all; }
 .space-hint { position: absolute; right: 10px; bottom: 10px; color: #c7ccd6; font-size: 11.5px; background: rgba(0,0,0,.45); padding: 4px 8px; border-radius: 4px; pointer-events: none; }
 .space-label { position: absolute; color: #fff; font: 600 11px var(--font-mono); background: rgba(0,0,0,.55); padding: 2px 5px; border-radius: 3px; pointer-events: none; transform: translate(-50%, -50%); white-space: nowrap; }
 
@@ -458,6 +469,9 @@ button.chip:hover { border-color: var(--accent); }
   :root { --inspector-w: 260px; --sidebar-w: 230px; }
   .search-box { width: 170px; }
   .views button .label { display: none; }
+  .app.embedded-pick .workspace { --sidebar-w: 0px; --inspector-w: 0px; }
+  .embedded-pick :is(.sidebar, .inspector, [data-role="sidebar-toggle"], [data-role="inspector-toggle"]) { visibility: hidden; }
+  .embedded-pick .space-panel { width: min(290px, calc(50% - 20px)); }
 }
 
 a.button { text-decoration: none; color: inherit; }

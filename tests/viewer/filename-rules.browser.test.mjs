@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {readdir,readFile,writeFile,mkdtemp,rm,mkdir} from 'node:fs/promises';
 import {join,relative} from 'node:path';
 import {homedir} from 'node:os';
-import {launch} from '../../src/schemaxis/studio_ui/tests/fixtures/editor/cdp.mjs';
+import {launch} from '../browser/cdp.mjs';
 const root=fileURLToPath(new URL('../../src/schemaxis_viewer/web/',import.meta.url));
 const sample=fileURLToPath(new URL('../../examples/viewer-test/',import.meta.url));
 const click=(s,text)=>s.evaluate(`(()=>{const n=[...document.querySelectorAll('button')].find(n=>n.textContent===${JSON.stringify(text)});const details=n.closest('.filename-rules');if(details)details.open=true;n.click();})()`);

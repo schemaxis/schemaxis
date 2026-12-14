@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {readdir,readFile,mkdir} from 'node:fs/promises';
 import {join,relative} from 'node:path';
 import {parseFilename} from '../../src/schemaxis_viewer/web/filename.mjs';
-import {launch} from '../../src/schemaxis/studio_ui/tests/fixtures/editor/cdp.mjs';
+import {launch} from '../browser/cdp.mjs';
 const root=fileURLToPath(new URL('../../src/schemaxis_viewer/web/',import.meta.url));
 const sample=fileURLToPath(new URL('../../examples/viewer-test/',import.meta.url));
 const choose=(s,label,value)=>s.evaluate(`(()=>{const n=document.querySelector('[aria-label="'+${JSON.stringify(label)}+'"]');n.value=${JSON.stringify(value)};n.dispatchEvent(new Event('change'));})()`);

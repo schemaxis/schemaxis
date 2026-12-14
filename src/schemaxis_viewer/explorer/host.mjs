@@ -2,6 +2,8 @@
 // Access to the local read-only host (standalone server or Studio). Files are
 // read in place from the local disk; nothing is uploaded anywhere.
 
+import {addRows, entrySource, parseExact, readRunFolder, runRows, runSuspicion} from './runs.mjs';
+
 const params = new URL(location.href).searchParams;
 const token = params.get('token');
 let browserRoots = 0;
@@ -16,9 +18,9 @@ export function localURL(value) {
   return url.href;
 }
 
-export async function api(route, body) {
+export async function api(route, body, signal) {
   const response = await fetch(localURL('api/' + route), {method: body ? 'POST' : 'GET', cache: 'no-store',
-    headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+    headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined, signal});
   if (!response.ok) {
     let message = '';
     try {
@@ -28,29 +30,57 @@ export async function api(route, body) {
     }
     throw Error(message || `The local viewer service answered HTTP ${response.status}`);
   }
-  return response.json();
+  return parseExact(await response.text());
+}
+
+export function hasActiveRun(sources) {
+  return sources.some(({run}) => run && !['complete', 'failed', 'stopped'].includes(run.status));
+}
+
+// The inventory read advances the host snapshot reported by the library.
+export async function collectionSnapshot(id, signal, fallbackLabel) {
+  const route = 'inventory?id=' + encodeURIComponent(id);
+  let records = await api(route, null, signal);
+  let entry;
+  try {
+    const listing = await api('library', null, signal);
+    entry = listing.collections?.find(row => row.id === id);
+    if (!entry) throw Error('This local collection is unavailable');
+  } catch (error) {
+    if (fallbackLabel === undefined) throw error;
+    return {records, sources: [], label: fallbackLabel, id};
+  }
+  const sources = entry.sources || [];
+  // Another reader may have committed the terminal inventory between the two
+  // requests. Once the runs are terminal, read their settled snapshot.
+  if (sources.some(source => source.run) && !hasActiveRun(sources)) records = await api(route, null, signal);
+  return {records, sources, label: entry.label || fallbackLabel, id};
 }
 
 export async function initialCollection() {
-  if (suppliedCollection) {
-    const records = await api('inventory?id=' + encodeURIComponent(suppliedCollection));
-    let label = 'Results';
-    try {
-      const listing = await api('library');
-      const entry = listing.collections?.find(row => row.id === suppliedCollection);
-      if (entry) return {records, sources: entry.sources || [], label: entry.label || label};
-    } catch {
-      label = 'Results';
-    }
-    return {records, sources: [], label};
-  }
+  if (suppliedCollection) return collectionSnapshot(suppliedCollection, undefined, 'Results');
+  const entry = await initialSource();
+  if (entry?.sources?.some(source => source.run)) return collectionSnapshot(entry.id, undefined, entry.label || 'Results');
   try {
     const response = await fetch(localURL('inventory.json'), {cache: 'no-store'});
     if (!response.ok) return null;
-    const records = await response.json();
-    if (!Array.isArray(records) || !records.length) return null;
-    const roots = [...new Set(records.map(record => record.rootLabel || record.root))];
-    return {records, sources: [], label: roots.join(', ')};
+    const records = parseExact(await response.text());
+    if (!Array.isArray(records)) return null;
+    const sources = entry?.sources || [];
+    if (!records.length) return null;
+    const roots = [...new Set([...records.map(record => record.rootLabel || record.root),
+      ...sources.map(source => source.label)])];
+    return {records, sources, label: roots.join(', ')};
+  } catch {
+    return null;
+  }
+}
+
+// The folders given on the command line, with the state of each run among them.
+async function initialSource() {
+  try {
+    const listing = await api('library');
+    return listing.collections?.find(row => row.id === listing.initial);
   } catch {
     return null;
   }
@@ -70,10 +100,7 @@ export async function browse(directory) {
 }
 
 export async function reopen(row) {
-  if (row.kind === 'run') {
-    const records = await api('inventory?id=' + encodeURIComponent(row.id));
-    return {records, sources: [], label: row.label};
-  }
+  if (row.kind === 'run') return collectionSnapshot(row.id, undefined, row.label || 'Results');
   return openPaths(row.paths);
 }
 
@@ -85,10 +112,39 @@ export function browserRecords(entries, label = 'Selected files') {
   }), sources: [], label};
 }
 
-export async function droppedEntries(dataTransfer) {
+// What was dropped. Each dropped folder holding a run written by the Schemaxis
+// core shows what the run published, as opening it does, read through its record
+// alone, so its working folders are never read or counted. Everything else shows
+// every file. Together it is at most 50,000 rows, as when opened. Entries are
+// taken before the first wait, while the drop event still holds them.
+export async function droppedCollection(dataTransfer, label = 'Dropped files') {
+  const tops = [...dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
+  if (!tops.length) return browserRecords([...dataTransfer.files].map(file => ({file, path: file.name})), label);
+  const records = [], sources = [], names = [], others = [], suspect = [];
+  for (const top of tops) {
+    const run = top.isDirectory ? await readRunFolder(entrySource(top)) : null;
+    if (!run) {
+      const signs = top.isDirectory ? await runSuspicion(entrySource(top)) : [];
+      if (signs.length) suspect.push({folder: top.name, path: top.name, signs});
+      others.push(top);
+      continue;
+    }
+    const root = `browser-${++browserRoots}-${top.name}`;
+    addRows(records, runRows(run, top.name, root, file => URL.createObjectURL(file)));
+    sources.push({root, label: top.name, folders: [], run: run.state});
+    names.push(top.name);
+  }
+  if (others.length) {
+    const more = browserRecords(await droppedFiles(others), label).records;
+    addRows(records, more);
+    if (suspect.length && more.length) sources.push({root: more[0].root, label, folders: [], suspect});
+    names.push(label);
+  }
+  return {records, sources, label: names.join(', ')};
+}
+
+async function droppedFiles(pending) {
   const entries = [];
-  const pending = [...dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean);
-  if (!pending.length) return [...dataTransfer.files].map(file => ({file, path: file.name}));
   while (pending.length) {
     const entry = pending.shift();
     if (entry.isFile) {
@@ -131,7 +187,7 @@ export async function readCompanion(companion) {
   if (!companion || companion.size > 2 * 1024 * 1024) return null;
   const response = await fetch(companion.file ? companion.url : localURL(companion.url), {cache: 'no-store'});
   if (!response.ok) return null;
-  return response.json();
+  return parseExact(await response.text());
 }
 
 export function mediaURL(item) {

@@ -9,7 +9,7 @@ export function alphabeticRank(value) {
 export function automaticSequences(items) {
   const cohorts=new Map(),result=new Map(items.map(item=>[item.id,{properties:{},orders:[]}]));
   for(const item of items) {
-    if(item.isMetadata||!image.test(item.name)||parseFilename(item.name)||/^\d{6}(?:\.\d+)?__/.test(item.name.split('/').at(-1))||item.metadata?.sequence||item.metadata?.spatial?.state==='known')continue;
+    if(item.isMetadata||typeof item.output==='string'||!image.test(item.name)||parseFilename(item.name)||/^\d{6}(?:\.\d+)?__/.test(item.name.split('/').at(-1))||item.metadata?.sequence||item.metadata?.spatial?.state==='known')continue;
     const file=item.name.split('/').at(-1),extension=file.slice(file.lastIndexOf('.')),stem=file.slice(0,-extension.length),tokens=[...stem.matchAll(/[A-Za-z]+|[0-9]+/g)];
     if(!tokens.length)continue;
     let end=0;const gaps=tokens.map(token=>{const gap=stem.slice(end,token.index);end=token.index+token[0].length;return gap;});gaps.push(stem.slice(end));

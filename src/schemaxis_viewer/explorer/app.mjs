@@ -1,9 +1,11 @@
 // Copyright (C) 2026 David L. F. Gaden. SPDX-License-Identifier: Apache-2.0
 // Artifact Explorer: a local file browser and data viewer. This module owns
 // application state, the top bar, the context bar, selection, keyboard input,
-// theme and loading; the views, sidebar, inspector and viewers render from it.
+// theme, loading and the messages of an embedding page; the views, sidebar,
+// inspector and viewers render from it.
 
 import {h, icon, iconButton, toggleButton, textButton, chip, clear, fill} from './dom.mjs';
+import {describeRun, parseExact, SIGNS} from './runs.mjs';
 import {Collection, inFolder, matchesFilters, matchesSearch, facets, groupItems, propertyKeys, metadataProblem, METADATA_VERIFIED} from './collection.mjs';
 import {formatValue} from './names.mjs';
 import * as host from './host.mjs';
@@ -13,11 +15,13 @@ import {SpaceView} from './space.mjs';
 import {FileViewer} from './viewer.mjs';
 import {Sidebar} from './sidebar.mjs';
 import {Inspector} from './inspector.mjs';
-import {folderDialog, patternsDialog, confirmDialog} from './dialogs.mjs';
+import {folderDialog, patternsDialog, confirmDialog, noticeDialog} from './dialogs.mjs';
 
 const PREFERENCES = 'artifact.explorer.preferences';
 const RULES = 'artifact.explorer.rules';
 const THEME = 'artifact.theme';
+const RUN_POLL_MS = 2000;
+const RUN_READ_TIMEOUT_MS = 10000;
 const VIEWS = [
   {id: 'files', label: 'Files', icon: 'files', key: '1'},
   {id: 'groups', label: 'Groups', icon: 'groups', key: '2'},
@@ -25,6 +29,8 @@ const VIEWS = [
   {id: 'space', label: '3D', icon: 'cube', key: '4'}
 ];
 const VIEW_CLASSES = {files: FilesView, groups: GroupsView, player: PlayerView, space: SpaceView};
+const SPACE = () => ({stacks: new Map(), meshes: new Map(), camera: null, tool: null, first: null, request: null, point: null,
+  boxes: [], boxCount: 0, selectedBox: null});
 
 function readStorage(key, fallback) {
   try {
@@ -48,6 +54,20 @@ function typing(event) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
+// Why a folder shown whole is marked: it looks like a run of the Schemaxis core
+// whose record could not be read.
+function suspectDialog(suspect) {
+  noticeDialog('This may be a Schemaxis run that went wrong', h('div', {},
+    h('p', {}, `${suspect.folder} holds a run.json that could not be read as a run record, so it is shown as an `
+      + 'ordinary folder: every file in it is listed, including the working copies under jobs/, and what the run '
+      + 'published may be incomplete or out of date.'),
+    h('p', {}, 'What was found:'),
+    h('ul', {}, suspect.signs.map(sign => h('li', {}, SIGNS[sign] || sign))),
+    h('p', {}, 'If the run is still going, open the folder again in a moment. A record written by a newer '
+      + 'version of Schemaxis needs a newer viewer. Otherwise the run stopped before its record was complete; '
+      + 'its log files under jobs/ say how far it got.')));
+}
+
 class Explorer {
   constructor() {
     const saved = readStorage(PREFERENCES, {});
@@ -61,19 +81,18 @@ class Explorer {
     this.focus = null;
     this.anchor = null;
     this.collection = null;
-    this.records = [];
-    this.sources = [];
+    this.batches = [];
     this.label = '';
     this.loads = 0;
-    this.generation = 0;
     this.metaCache = new Map();
-    this.metaPending = 0;
+    this.pendingMetadata = new Set();
+    this.metadataDirty = false;
     this.rules = readStorage(RULES, []);
     this.recent = [];
     this.hostAvailable = false;
     this.adhoc = new Map();
     this.playerState = {panes: [], linked: true, mode: 'loop', fps: 4, index: 0};
-    this.spaceState = {stacks: new Map(), meshes: new Map(), camera: null};
+    this.spaceState = SPACE();
     this.derived = null;
     this.dom = {app: document.getElementById('app'), topbar: document.getElementById('topbar'),
       contextbar: document.getElementById('contextbar'), main: document.getElementById('main'),
@@ -124,8 +143,61 @@ class Explorer {
     window.addEventListener('message', event => {
       if (event.source !== window.parent || event.origin !== location.origin) return;
       if (event.data?.type === 'artifact-theme') this.applyTheme(event.data.theme);
+      if (event.data?.type === 'artifact-pick-request') this.pickRequest(event.data);
+      if (event.data?.type === 'artifact-pick-cancel') this.cancelPickRequest(event.data.id);
+      if (event.data?.type === 'artifact-overlays') this.setOverlays(event.data.overlays);
     });
     this.applyTheme(choice);
+  }
+
+  cancelPickRequest(id) {
+    const state = this.spaceState;
+    if (!state.request || state.request.id !== id) return;
+    if (this.view instanceof SpaceView) this.view.cancelTool();
+    else {
+      Object.assign(state, {tool: null, first: null, request: null});
+      this.renderContextbar();
+      this.interactionEnded();
+    }
+  }
+
+  pickRequest({id, kind, label}) {
+    const state = this.spaceState;
+    const geometry = this.collection && this.derive().visible.some(item => item.spatial || item.kind === 'mesh');
+    const reason = kind !== 'point' ? `Picking a ${kind} is not supported; only a point can be picked`
+      : !this.collection ? 'No collection is open' : !geometry && !this.metaPending ? 'Nothing in this collection is placed in 3D' : null;
+    if (reason) {
+      if (state.request) this.cancelPickRequest(state.request.id);
+      host.notifyParent({type: 'artifact-pick-cancel', id, reason});
+      return;
+    }
+    if (state.request) host.notifyParent({type: 'artifact-pick-cancel', id: state.request.id});
+    Object.assign(state, {tool: 'point', first: null, request: {id, label: typeof label === 'string' ? label : ''}});
+    this.closeViewer();
+    this.state.view = 'space';
+    this.render();
+  }
+
+  setOverlays(overlays) {
+    const point = value => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+    const boxes = (Array.isArray(overlays) ? overlays : []).filter((entry, index, all) => entry?.kind === 'box'
+      && typeof entry.id === 'string' && point(entry.min) && point(entry.max) && all.findIndex(other => other?.id === entry.id) === index);
+    const state = this.spaceState;
+    state.boxes = [...state.boxes.filter(box => !box.host), ...boxes.map(box => ({id: box.id, key: `host:${box.id}`,
+      label: String(box.label ?? box.id), low: box.min.map((v, i) => Math.min(v, box.max[i])),
+      high: box.min.map((v, i) => Math.max(v, box.max[i])), host: true}))];
+    if (!state.boxes.some(box => box.key === state.selectedBox)) state.selectedBox = null;
+    this.view?.toolChanged?.();
+  }
+
+  suspectMarker(suspect, withLabel = false) {
+    if (!suspect) return null;
+    const label = `${suspect.folder}: may be a run that went wrong`;
+    return h('button', {class: 'run-suspect', type: 'button', title: label, 'aria-label': label,
+      onClick: event => {
+        event.stopPropagation();
+        suspectDialog(suspect);
+      }}, icon('alert', 13), withLabel ? label : null);
   }
 
   applyTheme(choice) {
@@ -177,8 +249,8 @@ class Explorer {
       overlay?.remove();
       overlay = null;
       try {
-        const entries = await host.droppedEntries(event.dataTransfer);
-        if (entries.length) this.load(host.browserRecords(entries, 'Dropped files'), {replace: !this.collection});
+        const dropped = await host.droppedCollection(event.dataTransfer);
+        if (dropped.records.length || dropped.sources.length) this.load(dropped, {replace: !this.collection});
       } catch (error) {
         this.toast(error.message, true);
       }
@@ -200,6 +272,7 @@ class Explorer {
       return;
     }
     if (typing(event)) {
+      if (event.key === 'Escape' && this.view instanceof SpaceView && this.view.panel.contains(event.target) && this.view.onKey(event)) return;
       if (event.key === 'Escape') event.target.blur();
       return;
     }
@@ -245,7 +318,9 @@ class Explorer {
   }
 
   renderNow() {
+    this.applyPendingInventory();
     this.derived = this.derive();
+    this.metadataDirty = false;
     this.renderTopbar();
     this.renderContextbar();
     this.sidebar.render();
@@ -284,14 +359,14 @@ class Explorer {
       this.savePreferences();
       this.renderTopbar();
       this.view?.resize?.();
-    });
+    }, {dataset: {role: 'sidebar-toggle'}});
     this.inspectorToggle = toggleButton('info', 'Show or hide details', this.state.inspector, () => {
       this.state.inspector = !this.state.inspector;
       this.applyLayoutClasses();
       this.savePreferences();
       this.renderTopbar();
       this.view?.resize?.();
-    });
+    }, {dataset: {role: 'inspector-toggle'}});
     this.labelNode = h('span', {class: 'collection-name'});
     this.viewButtons = new Map(VIEWS.map(view => [view.id, h('button', {type: 'button', title: `${view.label} (${view.key})`,
       onClick: () => this.setView(view.id)}, icon(view.icon), h('span', {class: 'label'}, view.label), h('span', {class: 'count'}))]));
@@ -398,10 +473,9 @@ class Explorer {
   }
 
   closeCollection() {
-    this.generation++;
+    this.pendingMetadata = new Set();
     this.collection = null;
-    this.records = [];
-    this.sources = [];
+    this.clearBatches();
     this.label = '';
     this.resetBrowsing();
     this.render();
@@ -414,42 +488,109 @@ class Explorer {
     this.adhoc.clear();
     this.playerState.panes = [];
     this.playerState.index = 0;
-    this.spaceState = {stacks: new Map(), meshes: new Map(), camera: null};
+    if (this.spaceState.request) host.notifyParent({type: 'artifact-pick-cancel', id: this.spaceState.request.id});
+    this.spaceState = SPACE();
     this.state.filters = new Map();
     this.state.query = '';
     this.state.folder = '';
     this.closeViewer();
   }
 
-  load({records, sources = [], label}, {replace}) {
-    this.loads++;
-    const tagged = records.map(record => ({...record, root: `${record.root || 'selected-files'}~${this.loads}`}));
-    const taggedSources = sources.map(source => ({...source, root: `${source.root}~${this.loads}`}));
+  clearBatches() {
+    for (const batch of this.batches) clearTimeout(batch.timer);
+    this.batches = [];
+  }
+
+  batchRoot(batch, root) {
+    return `${root || 'selected-files'}~${batch.load}`;
+  }
+
+  load({records, sources = [], label, id}, {replace}) {
     if (replace) {
-      this.generation++;
+      this.clearBatches();
       this.metaCache.clear();
-      this.records = tagged;
-      this.sources = taggedSources;
       this.label = label || '';
       this.resetBrowsing();
     } else {
-      this.records = [...this.records, ...tagged];
-      this.sources = [...this.sources, ...taggedSources];
       this.label = [this.label, label].filter(Boolean).join(' + ');
     }
-    this.collection = new Collection(this.records, this.sources);
-    this.collection.setRules(this.rules);
-    for (const item of this.collection.items) {
-      const cached = this.metaCache.get(item.companion?.url);
-      if (cached) this.collection.setMetadata(item, cached.metadata, cached.status);
-    }
+    const batch = {id, load: ++this.loads, records, sources, pending: null};
+    this.batches.push(batch);
+    this.rebuildCollection();
     const roots = this.collection.folders.roots;
     if (replace) {
       this.state.folder = roots.length === 1 ? roots[0].key : '';
       this.state.view = this.preferredView();
     }
     this.render();
-    this.loadMetadata(this.generation);
+    this.scheduleRunRead(batch);
+  }
+
+  rebuildCollection() {
+    const records = this.batches.flatMap(batch => batch.records.map(row => ({...row, root: this.batchRoot(batch, row.root)})));
+    const sources = this.batches.flatMap(batch => batch.sources.map(row => ({...row, root: this.batchRoot(batch, row.root)})));
+    this.collection = new Collection(records, sources);
+    this.collection.setRules(this.rules);
+    const pending = new Set();
+    for (const item of this.collection.items) {
+      if (!item.companion) continue;
+      const cached = this.metaCache.get(item.id);
+      if (cached?.url === item.companion.url) this.collection.setMetadata(item, cached.metadata, cached.status);
+      else pending.add(item);
+    }
+    for (const id of this.metaCache.keys()) if (!this.collection.byId.has(id)) this.metaCache.delete(id);
+    this.pendingMetadata = pending;
+    if (pending.size) this.loadMetadata(pending);
+  }
+
+  scheduleRunRead(batch) {
+    if (batch.id && host.hasActiveRun(batch.sources)) batch.timer = setTimeout(() => this.readRun(batch), RUN_POLL_MS);
+  }
+
+  async readRun(batch) {
+    try {
+      const {records, sources} = await host.collectionSnapshot(batch.id, AbortSignal.timeout(RUN_READ_TIMEOUT_MS));
+      if (!this.batches.includes(batch)) return;
+      batch.sources = sources;
+      for (const source of sources) {
+        if (source.run) this.collection.runs.set(this.batchRoot(batch, source.root), source.run);
+      }
+      batch.pending = JSON.stringify(records) === JSON.stringify(batch.records) ? null : records;
+      this.renderStatus();
+      this.interactionEnded();
+    } catch {
+      // Keep the last successful observation through a local read failure.
+    } finally {
+      if (this.batches.includes(batch)) this.scheduleRunRead(batch);
+    }
+  }
+
+  interactionActive() {
+    return (this.state.view === 'space' && this.spaceState.tool)
+      || (this.state.view === 'player' && this.view instanceof PlayerView && this.view.timer);
+  }
+
+  interactionEnded() {
+    if (!this.interactionActive() && this.batches.some(batch => batch.pending)) this.render();
+  }
+
+  applyPendingInventory() {
+    if (this.interactionActive() || !this.batches.some(batch => batch.pending)) return;
+    for (const batch of this.batches) {
+      if (!batch.pending) continue;
+      batch.records = batch.pending;
+      batch.pending = null;
+    }
+    this.rebuildCollection();
+    const {byId} = this.collection;
+    for (const id of this.selection) if (!byId.has(id)) this.selection.delete(id);
+    if (!byId.has(this.focus)) this.focus = null;
+    if (!byId.has(this.anchor)) this.anchor = null;
+    for (const [id, group] of this.adhoc) {
+      const items = group.items.map(item => byId.get(item.id)).filter(Boolean);
+      if (items.length) this.adhoc.set(id, {...group, items});
+      else this.adhoc.delete(id);
+    }
   }
 
   preferredView() {
@@ -459,37 +600,63 @@ class Explorer {
     return folders.size === 1 && items.some(item => item.family) ? 'groups' : 'files';
   }
 
-  async loadMetadata(generation) {
-    const queue = this.collection.items.filter(item => item.companion && !this.metaCache.has(item.companion.url));
-    this.metaPending = queue.length;
-    this.renderStatus();
+  get metaPending() {
+    return this.pendingMetadata.size;
+  }
+
+  hasPendingImageMetadata(only) {
+    for (const item of this.pendingMetadata) {
+      if (this.spaceImageCandidate(item, only)) return true;
+    }
+    return false;
+  }
+
+  spaceImageCandidate(item, only) {
+    return item.kind === 'image' && inFolder(item, this.state.folder, true) && (!only || only.has(item.id));
+  }
+
+  refreshDirtyMetadata() {
+    if (!this.metadataDirty) return false;
+    this.render();
+    return true;
+  }
+
+  metadataAffectsWaitingPick(item) {
+    const {request, only} = this.spaceState;
+    if (!request || !(this.view instanceof SpaceView) || this.view.pickable() || !this.spaceImageCandidate(item, only)) return false;
+    const {query, filters} = this.state;
+    return (item.spatial && matchesSearch(item, query) && matchesFilters(item, filters)) || !this.hasPendingImageMetadata(only);
+  }
+
+  async loadMetadata(pending) {
+    const queue = [...pending];
     let changed = 0;
     const worker = async () => {
-      while (queue.length && generation === this.generation) {
+      while (queue.length && pending === this.pendingMetadata) {
         const item = queue.shift();
         try {
           const metadata = await host.readCompanion(item.companion);
           if (metadata) {
             const status = await this.verifyMetadata(item, metadata);
-            if (generation !== this.generation) return;
-            this.metaCache.set(item.companion.url, {metadata, status});
+            if (pending !== this.pendingMetadata) return;
+            this.metaCache.set(item.id, {metadata, status, url: item.companion.url});
             this.collection.setMetadata(item, metadata, status);
+            this.metadataDirty = true;
             changed++;
           }
         } catch {
           changed += 0;
         }
-        this.metaPending--;
-        if (changed >= 40) {
+        if (pending !== this.pendingMetadata) return;
+        pending.delete(item);
+        if (changed >= 40 || this.metadataAffectsWaitingPick(item)) {
           changed = 0;
           this.render();
         }
       }
     };
     await Promise.all(Array.from({length: 6}, worker));
-    if (generation !== this.generation) return;
-    this.metaPending = 0;
-    this.render();
+    if (pending === this.pendingMetadata) this.render();
   }
 
   async verifyMetadata(item, metadata) {
@@ -548,13 +715,14 @@ class Explorer {
   }
 
   renderContextbar() {
+    this.dom.app.classList.toggle('embedded-pick', host.embedded && Boolean(this.spaceState.request));
     const bar = clear(this.dom.contextbar);
     if (!this.collection || this.viewer) return;
     const parts = this.view?.contextControls?.() || [];
     bar.append(...parts.filter(Boolean));
     const filterChips = [...this.state.filters].flatMap(([key, tokens]) => [...tokens].map(token =>
       h('button', {class: 'chip', type: 'button', title: 'Remove this filter', onClick: () => this.toggleFilter(key, token)},
-        h('span', {class: 'chip-key'}, key), h('span', {class: 'chip-value'}, formatValue(JSON.parse(token))), icon('close', 12))));
+        h('span', {class: 'chip-key'}, key), h('span', {class: 'chip-value'}, formatValue(parseExact(token))), icon('close', 12))));
     if (filterChips.length) {
       bar.append(h('div', {class: 'divider'}), h('div', {class: 'filter-chips'}, icon('filter', 14), filterChips,
         textButton('Clear', () => this.clearFilters(), {class: 'button small'})));
@@ -648,6 +816,14 @@ class Explorer {
       const sequences = d.groups.filter(group => group.sequence).length;
       if (sequences) bar.append(h('span', {}, `${sequences} sequences`));
       if (this.selection.size) bar.append(h('span', {}, `${this.selection.size} selected`));
+    }
+    for (const [root, state] of this.collection?.runs || []) {
+      const text = describeRun(state);
+      bar.append(h('span', {class: state.problem ? 'run-state warning' : 'run-state', dataset: {status: state.status || ''},
+        title: `${this.collection.roots.get(root) || root}: ${text}`}, text));
+    }
+    for (const suspect of this.collection?.suspects || []) {
+      bar.append(this.suspectMarker(suspect, true));
     }
     if (this.metaPending > 0) bar.append(h('span', {class: 'busy'}, `Reading metadata… ${this.metaPending} left`));
     if (this.busy) bar.append(h('span', {class: 'busy'}, this.busy));

@@ -1,0 +1,44 @@
+{
+ "slice": {
+  "native": "Slice",
+  "meaning": "Cut the input with a plane and keep the surface where they meet.",
+  "search": ["cut", "plane", "section", "cross-section", "cutting plane", "Slice", "crinkle slice"],
+  "link": "https://docs.paraview.org/en/v5.13.3/UsersGuide/filteringData.html#slice",
+  "inputs": {"input": "Input"},
+  "fixed": {"SliceType": "Plane", "SliceOffsetValues": [0]},
+  "options": {
+   "origin": {"type": "vector", "pick": "point", "sets": "SliceType.Origin", "required": true,
+              "meaning": "A point on the plane.", "units": "Input coordinate units",
+              "mistakes": ["A plane that misses the input produces an empty slice."]},
+   "normal": {"type": "vector", "sets": "SliceType.Normal", "required": true,
+              "meaning": "The direction the plane faces. Its length does not matter."},
+   "crinkle": {"type": "boolean", "sets": "Crinkleslice", "meaning": "Keep whole cells that the plane cuts."},
+   "triangulate": {"type": "boolean", "sets": "Triangulatetheslice", "meaning": "Split polygons on the cut into triangles.",
+                   "mistakes": ["With crinkle enabled, the intersected cells remain whole."]}
+  }
+ },
+ "cellSize": {
+  "native": "CellSize",
+  "meaning": "Give every cell its size as a field: volume, area or length, by the kind of cell.",
+  "search": ["volume", "area", "length", "cell volume", "measure", "Cell Size"],
+  "inputs": {"input": "Input"},
+  "options": {
+   "area": {"type": "boolean", "sets": "ComputeArea", "meaning": "Calculate the area of two-dimensional cells."},
+   "volume": {"type": "boolean", "sets": "ComputeVolume", "meaning": "Calculate the volume of three-dimensional cells."},
+   "length": {"type": "boolean", "sets": "ComputeLength", "meaning": "Calculate the length of line cells."},
+   "sum": {"type": "boolean", "sets": "ComputeSum", "meaning": "Include the sum of each size as a field on the whole output."}
+  }
+ },
+ "integrate": {
+  "native": "IntegrateVariables",
+  "meaning": "Add up every field over the input, with its total volume, area or length, and write the sums as a table.",
+  "search": ["integral", "sum", "total", "flux", "area", "volume", "Integrate Variables"],
+  "inputs": {"input": "Input"},
+  "writes": {"extension": ".csv", "type": {"meaning": "table", "encoding": "csv"},
+             "save": {"FieldAssociation": "Cell Data"}},
+  "options": {
+   "divideByVolume": {"type": "boolean", "sets": "DivideCellDataByVolume",
+                      "meaning": "Divide the integral of each cell field by the total measure."}
+  }
+ }
+}

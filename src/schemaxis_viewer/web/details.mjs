@@ -5,6 +5,11 @@ import {basename,parseDelimited} from './model.mjs';
 import {createScene,meshFromBytes} from './scene.mjs';
 import {createPane} from './panes.mjs';
 export async function showDetail(host,item,{back,cleanups}) {
+  if(item.kind==='folder'){
+    host.append(el('div',{class:'detail-toolbar'},button('← Collection',back),el('h2',{},basename(item.name))),
+      note(`A folder the run published as one output: ${item.files??'?'} files · ${formatBytes(item.size)}. Open the folder itself to browse them.`));
+    return;
+  }
   const download=el('a',{href:item.url,download:basename(item.name)},'Download original ↗');
   host.append(el('div',{class:'detail-toolbar'},button('← Collection',back),el('h2',{},basename(item.name)),download));
   const body=el('div',{class:'detail-body'}),pane=createPane(body,{label:basename(item.name),cleanups,height:480,key:'detail-'+item.kind});host.append(pane.root);host=body;

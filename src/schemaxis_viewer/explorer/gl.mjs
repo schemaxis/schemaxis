@@ -1,7 +1,8 @@
 // Copyright (C) 2026 David L. F. Gaden. SPDX-License-Identifier: Apache-2.0
 // Dependency-free WebGL renderer: textured image planes placed by their four
 // corners (projective texture mapping), shaded translucent meshes with feature
-// edges, a bounding box and axes, an orbit camera and plane picking.
+// edges, a bounding box and axes, an orbit camera, picking of the nearest surface
+// under the pointer, and box outlines and point markers drawn over the scene.
 // Geometry is stored relative to an origin so large CFD coordinates keep precision.
 
 const MAX_TRIANGLES = 400000;
@@ -54,6 +55,44 @@ function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b
 function normalise(a) {
   const length = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / length, a[1] / length, a[2] / length];
+}
+
+// Distance along the ray (eye, d) to the triangle of v at offset i, less offset o;
+// Infinity when the ray misses it.
+function crossing(eye, d, v, i, o) {
+  const ax = v[i] - o[0], ay = v[i + 1] - o[1], az = v[i + 2] - o[2];
+  const e1x = v[i + 3] - o[0] - ax, e1y = v[i + 4] - o[1] - ay, e1z = v[i + 5] - o[2] - az;
+  const e2x = v[i + 6] - o[0] - ax, e2y = v[i + 7] - o[1] - ay, e2z = v[i + 8] - o[2] - az;
+  const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (!det) return Infinity;
+  const sx = eye[0] - ax, sy = eye[1] - ay, sz = eye[2] - az;
+  const u = (sx * px + sy * py + sz * pz) / det;
+  if (u < 0 || u > 1) return Infinity;
+  const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+  const w = (d[0] * qx + d[1] * qy + d[2] * qz) / det;
+  if (w < 0 || u + w > 1) return Infinity;
+  const t = (e2x * qx + e2y * qy + e2z * qz) / det;
+  return t > 0 ? t : Infinity;
+}
+
+// The twelve edges of the axis-aligned box from low to high, as pairs of points.
+export function boxEdges(low, high) {
+  const edges = [];
+  for (let n = 0; n < 8; n++) for (let axis = 0; axis < 3; axis++) {
+    if (n & (1 << axis)) continue;
+    const a = [0, 1, 2].map(k => (n & (1 << k)) ? high[k] : low[k]);
+    const b = [...a];
+    b[axis] = high[axis];
+    edges.push(a, b);
+  }
+  return edges;
+}
+
+function segmentDistance(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
+  const t = length ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 }
 
 function multiply(a, b) {
@@ -109,9 +148,9 @@ const TEXTURE_FRAGMENT = `precision mediump float; varying vec3 vUvq; uniform sa
 void main(){ vec4 c = ready ? texture2D(image, vUvq.xy / vUvq.z) : vec4(0.35, 0.38, 0.45, 1.0); gl_FragColor = vec4(c.rgb, c.a * opacity); }`;
 
 export class Renderer {
-  constructor(canvas, {onPick = null, onChange = null} = {}) {
+  constructor(canvas, {onClick = null, onChange = null} = {}) {
     this.canvas = canvas;
-    this.onPick = onPick;
+    this.onClick = onClick;
     this.onChange = onChange;
     const gl = canvas.getContext('webgl', {antialias: true, alpha: false, preserveDrawingBuffer: true});
     if (!gl) throw Error('WebGL is not available in this browser.');
@@ -121,6 +160,7 @@ export class Renderer {
     this.meshes = [];
     this.planes = [];
     this.textures = new Map();
+    this.overlays = {boxes: [], markers: []};
     this.origin = null;
     this.bounds = null;
     this.up = 'z';
@@ -155,9 +195,9 @@ export class Renderer {
     canvas.addEventListener('pointerup', event => {
       const drag = this.drag;
       this.drag = null;
-      if (drag && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4 && this.onPick) {
+      if (drag && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4 && this.onClick) {
         const rect = canvas.getBoundingClientRect();
-        this.onPick(this.pick(event.clientX - rect.left, event.clientY - rect.top));
+        this.onClick(event.clientX - rect.left, event.clientY - rect.top);
       }
     });
     canvas.addEventListener('wheel', event => {
@@ -236,7 +276,7 @@ export class Renderer {
       const edgeBuffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STATIC_DRAW);
-      this.meshes.push({id: source.id, buffer, count: count * 3, edgeBuffer, edgeCount: lines.length / 6,
+      this.meshes.push({id: source.id, world: t, buffer, count: count * 3, edgeBuffer, edgeCount: lines.length / 6,
         colour: source.colour || [0.6, 0.7, 0.85], opacity: source.opacity ?? 0.25, low, high, visible: source.visible !== false});
     }
     this.updateBounds();
@@ -260,8 +300,9 @@ export class Renderer {
       const buffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      this.planes.push({id: source.id, url: source.url, corners, world: source.corners, buffer, highlight: !!source.highlight,
-        opacity: source.opacity ?? 1});
+      const triangles = Float64Array.from([0, 1, 2, 0, 2, 3].flatMap(corner => corners[corner]));
+      this.planes.push({id: source.id, url: source.url, corners, world: source.corners, triangles, buffer,
+        highlight: !!source.highlight, opacity: source.opacity ?? 1});
       this.loadTexture(source.url);
     }
     this.updateBounds();
@@ -350,29 +391,48 @@ export class Renderer {
     return [(x / w + 1) / 2 * rect.width, (1 - y / w) / 2 * rect.height];
   }
 
-  pick(px, py) {
+  ray(px, py) {
     const rect = this.canvas.getBoundingClientRect();
     const {offset, right, upward} = this.basis();
     const eye = this.camera.target.map((value, i) => value + offset[i] * this.camera.distance);
     const forward = offset.map(v => -v);
     const tanHalf = Math.tan(0.3), aspect = rect.width / rect.height;
     const nx = (px / rect.width * 2 - 1) * tanHalf * aspect, ny = (1 - py / rect.height * 2) * tanHalf;
-    const direction = normalise(forward.map((f, i) => f + right[i] * nx + upward[i] * ny));
+    return {eye, direction: normalise(forward.map((f, i) => f + right[i] * nx + upward[i] * ny))};
+  }
+
+  hit(px, py, {meshes = true} = {}) {
+    if (!this.origin) return null;
+    const {eye, direction} = this.ray(px, py);
     let best = null, nearest = Infinity;
-    for (const plane of this.planes) {
-      const c = plane.corners;
-      for (const [a, b, d] of [[c[0], c[1], c[2]], [c[0], c[2], c[3]]]) {
-        const e1 = sub(b, a), e2 = sub(d, a), p = cross(direction, e2), det = dot(e1, p);
-        if (Math.abs(det) < 1e-12) continue;
-        const s = sub(eye, a), u = dot(s, p) / det;
-        if (u < 0 || u > 1) continue;
-        const q = cross(s, e1), v = dot(direction, q) / det;
-        if (v < 0 || u + v > 1) continue;
-        const t = dot(e2, q) / det;
-        if (t > 0 && t < nearest) {
-          nearest = t;
-          best = plane.id;
-        }
+    for (const plane of this.planes) for (let i = 0; i < 18; i += 9) {
+      const t = crossing(eye, direction, plane.triangles, i, [0, 0, 0]);
+      if (t < nearest) [nearest, best] = [t, {id: plane.id, kind: 'plane'}];
+    }
+    for (const mesh of meshes ? this.meshes : []) {
+      if (!mesh.visible) continue;
+      for (let i = 0; i < mesh.world.length; i += 9) {
+        const t = crossing(eye, direction, mesh.world, i, this.origin);
+        if (t < nearest) [nearest, best] = [t, {id: mesh.id, kind: 'mesh'}];
+      }
+    }
+    if (!best) return null;
+    return {...best, point: [0, 1, 2].map(i => eye[i] + direction[i] * nearest + this.origin[i])};
+  }
+
+  setOverlays(overlays) {
+    this.overlays = overlays;
+    this.invalidate();
+  }
+
+  outlineAt(px, py, tolerance = 5) {
+    let best = null, nearest = tolerance;
+    for (const box of this.overlays.boxes) {
+      const edges = boxEdges(box.low, box.high).map(point => this.project(point));
+      for (let i = 0; i < edges.length; i += 2) {
+        if (!edges[i] || !edges[i + 1]) continue;
+        const distance = segmentDistance([px, py], edges[i], edges[i + 1]);
+        if (distance <= nearest) [nearest, best] = [distance, box.id];
       }
     }
     return best;
@@ -434,15 +494,7 @@ export class Renderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.disable(gl.CULL_FACE);
     const {low, high} = this.bounds;
-    const box = [];
-    for (let i = 0; i < 8; i++) for (const axis of [0, 1, 2]) {
-      if (i & (1 << axis)) continue;
-      const a = [0, 1, 2].map(k => (i & (1 << k)) ? high[k] : low[k]);
-      const b = [...a];
-      b[axis] = high[axis];
-      box.push(a, b);
-    }
-    this.lines(box, mvp, [0.42, 0.46, 0.55]);
+    this.lines(boxEdges(low, high), mvp, [0.42, 0.46, 0.55]);
     const size = Math.max(...sub(high, low)) * 0.18;
     for (const [axis, colour] of [[0, [0.9, 0.3, 0.3]], [1, [0.35, 0.8, 0.4]], [2, [0.35, 0.55, 0.95]]]) {
       const end = [...low];
@@ -481,6 +533,26 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
     }
     gl.depthMask(true);
+    this.drawOverlays(mvp);
+  }
+
+  drawOverlays(mvp) {
+    const gl = this.gl, size = Math.hypot(...sub(this.bounds.high, this.bounds.low)) * 0.015;
+    gl.disable(gl.DEPTH_TEST);
+    for (const box of this.overlays.boxes) {
+      this.lines(boxEdges(this.local(box.low), this.local(box.high)), mvp, box.selected ? [1, 0.7, 0.2] : [0.25, 0.85, 0.95]);
+    }
+    for (const marker of this.overlays.markers) {
+      const p = this.local(marker), points = [];
+      for (let axis = 0; axis < 3; axis++) {
+        const a = [...p], b = [...p];
+        a[axis] -= size;
+        b[axis] += size;
+        points.push(a, b);
+      }
+      this.lines(points, mvp, [1, 0.35, 0.6]);
+    }
+    gl.enable(gl.DEPTH_TEST);
   }
 
   dispose() {

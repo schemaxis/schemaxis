@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {parseFilename,propertyFacets,matchesProperties} from '../../src/schemaxis_viewer/web/filename.mjs';
+import {parseFilename,propertyFacets,matchesProperties,itemProperties,facetLabel} from '../../src/schemaxis_viewer/web/filename.mjs';
+import {formatValue} from '../../src/schemaxis_viewer/explorer/names.mjs';
+import {publicationSets} from '../../src/schemaxis_viewer/explorer/runs.mjs';
 import {buildGroups,cornersFor,sequenceInfo} from '../../src/schemaxis_viewer/web/model.mjs';
 import {xyzSets} from '../../src/schemaxis_viewer/web/sequences.mjs';
 
@@ -66,4 +68,40 @@ test('filename time separates spatial stacks and also forms fixed-position tempo
   assert.equal(group.sequences.filter(s=>s.axis==='time').length,6);
   assert.equal(xyzSets(group.sequences).length,2);
   assert.ok(group.sequences.every(s=>s.inferred));
+});
+
+test('the classic interface filters a run publication by every set of sweep values it is the result for',()=>{
+  const shape=[[1,2],[3]];
+  const make=(id,sets,extra={})=>{const item={id,name:`r/outputs/p/out__${id}.txt`,output:'out',stage:'p',properties:{n:-2,shape:0},sweepValues:sets,...extra};
+    item.runSets=publicationSets(item.sweepValues,item.metadata?.sweepValues,item.properties);return item;};
+  const six=make('six',[{n:-2,m:-3,shape},{n:2,m:3,shape}]),minus=make('minus',[{n:-2,m:3,shape},{n:2,m:-3,shape}]);
+  const fallback=make('meta',null,{metadata:{properties:{n:-2,shape:0},sweepValues:[{n:5,m:7,shape}]}});
+  const items=[six,minus,fallback];
+  const facets=propertyFacets(items);
+  assert.deepEqual([...facets.get('n').values()].map(entry=>entry.value).sort((a,b)=>a-b),[-2,2,5]);
+  assert.deepEqual([...facets.get('shape').values()].map(entry=>entry.value),[shape],'the value, not its position');
+  assert.deepEqual([...facets.get('output').values()].map(entry=>entry.value),['out']);
+  const chosen=(...pairs)=>new Map(pairs.map(([key,values])=>[key,new Set(values.map(value=>JSON.stringify(value)))]));
+  assert.deepEqual(items.filter(item=>matchesProperties(item,chosen(['n',[2]]))).map(item=>item.id),['six','minus']);
+  assert.deepEqual(items.filter(item=>matchesProperties(item,chosen(['n',[2]],['m',[-3]]))).map(item=>item.id),['minus']);
+  assert.deepEqual(items.filter(item=>matchesProperties(item,chosen(['n',[5]],['m',[7]]))).map(item=>item.id),['meta']);
+  assert.ok(!matchesProperties(six,chosen(['shape',[0]])));
+  const named=make('named',[{output:1}]);
+  assert.deepEqual([itemProperties(named).output,itemProperties(named)['output name']],[1,'out']);
+});
+
+test('Explorer and Classic label nested sweep values apart and keep flat vectors compact',()=>{
+  const a=[[1,2],[3]],b=[[1],[2,3]];
+  assert.notEqual(JSON.stringify(a),JSON.stringify(b));
+  assert.deepEqual([formatValue(a),formatValue(b)],['[[1,2],[3]]','[[1],[2,3]]']);
+  assert.deepEqual([facetLabel(a),facetLabel(b)],['[[1,2],[3]]','[[1],[2,3]]']);
+  assert.deepEqual([formatValue([1,2,3]),facetLabel([1,2,3]),facetLabel(4),facetLabel('x')],['1, 2, 3','1,2,3','4','x']);
+});
+
+test('Classic reads no property or sequence from the file name of a run publication', () => {
+  const item = {name: 'r/outputs/view/000001__field_U__time_97.png', output: 'picture', stage: 'view', runSets: null};
+  assert.deepEqual(Object.keys(itemProperties(item)).filter(key => ['field', 'time'].includes(key)), []);
+  assert.equal(sequenceInfo(item), null);
+  const plain = {name: 'r/000001__field_U__time_97.png'};
+  assert.deepEqual([itemProperties(plain).field, itemProperties(plain).time], ['U', 97]);
 });

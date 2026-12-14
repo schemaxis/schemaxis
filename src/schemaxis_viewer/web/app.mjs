@@ -11,7 +11,7 @@ import {installPreferences} from './preferences.mjs';
 import {createLocalLibrary,localURL,localRequest} from './local-library.mjs';
 import {createFolders,inFolder} from './folders.mjs';
 import {createPane} from './panes.mjs';
-import {propertyFacets,matchesProperties,itemProperties} from './filename.mjs';
+import {propertyFacets,matchesProperties,itemProperties,facetLabel} from './filename.mjs';
 import {createFilenameRules} from './filename-rules-ui.mjs';
 const $=id=>document.getElementById(id);
 let items=[],groups=[],selected=null,mode='gallery',groupBy='auto',cleanups=[],serial=0,importNumber=0,loading=false,indices=new Map(),issues=[],selectedImages=[];
@@ -29,13 +29,30 @@ $('workspace-controls').querySelector('.browse-controls').after(facetHost);
 const selections=new Map(),galleryScroll=new Map(),galleryPages=new Map();
 let gallerySize=225,rendered=null,folderLocation=null,allGroup=null,folderSources=[],libraryReady=false;
 const preferences=installPreferences({onChange:values=>{if(parent===window)localRequest('preferences',values).catch(()=>{});}});
-const localLibrary=createLocalLibrary({openRecords,openBrowserFiles:addFiles});
+const localLibrary=createLocalLibrary({openRecords,openBrowserFiles:addFiles,parseRecords});
 const filenameRules=createFilenameRules({getItems:()=>items,onApplied:()=>{for(const key of propertyFilters.keys())if(key.startsWith('grep.'))propertyFilters.delete(key);hierarchyPath=[];selected='*';resetBrowsing();render();}});
 hierarchyHost.after(filenameRules.root);
 $('open-folder').disabled=true;$('add-folder').disabled=true;
 const folders=createFolders({getItems:()=>items.filter(i=>!i.isMetadata),getSources:()=>folderSources,getLocation:()=>folderLocation,navigate:location=>{folderLocation=location;selected='*';resetBrowsing();render();}});
 const locator=createLocation($('location'),{openFile,selectItem});
-const status=text=>{$('status').textContent=text;};
+// Record parsing and sweep values shared with Explorer.
+let runRules=null;
+const runModule=async()=>runRules??=await import('./runs.mjs');
+async function parseRecords(text){return (await runModule()).parseExact(text);}
+async function attachRunAwareMetadata(records){
+  const parse=records.some(item=>typeof item.describes==='string')?(await runModule()).parseExact:JSON.parse;
+  return attachMetadata(records,parse);
+}
+const runStates=()=>runRules?folderSources.filter(source=>source.run).map(source=>`${source.label}: ${runRules.describeRun(source.run)}`):[];
+const status=text=>{$('status').textContent=[text,...runStates()].join(' · ');};
+// Every set of sweep values each run publication is the result for, after its metadata was checked.
+async function prepareRuns(next,sources=[]) {
+  if(!next.some(item=>typeof item.output==='string')&&!sources.some(source=>source.run))return;
+  const rules=await runModule();
+  for(const item of next)if(typeof item.output==='string')item.runSets=rules.publicationSets(item.sweepValues,item.metadata?.sweepValues,item.properties);
+}
+const RUN_FIELDS=['output','stage','publication','properties','sweepValues','describes','kind','files'];
+const runFields=record=>Object.fromEntries(RUN_FIELDS.filter(key=>Object.hasOwn(record,key)).map(key=>[key,record[key]]));
 function setBusy(value){loading=value;for(const id of ['open-files','open-folder','add-folder','demo','clear','close-viewer'])$(id).disabled=value||(!libraryReady&&['open-folder','add-folder'].includes(id));for(const entry of document.querySelectorAll('.recent-entry'))entry.disabled=value;$('main').setAttribute('aria-busy',String(value));}
 const dispose=()=>{cleanups.forEach(fn=>fn());cleanups=[];};
 function clear({redraw=true}={}) {
@@ -71,15 +88,15 @@ function renderFacets(records) {
     const chosen=propertyFilters.get(key);
     // Bound each control's DOM size; an input with suggestions still accepts
     // any exact value in a large coordinate/time set.
-    const entries=[...values].sort(([,a],[,b])=>String(a.value).localeCompare(String(b.value),'en',{numeric:true}));
+    const entries=[...values].sort(([,a],[,b])=>(runRules?.compareNumericValues(a.value,b.value)??facetLabel(a.value).localeCompare(facetLabel(b.value),'en',{numeric:true})));
     if(chosen instanceof Set||records.some(item=>Array.isArray(itemProperties(item)[key]))) {
       const selected=chosen instanceof Set?chosen:new Set(chosen?[chosen]:[]);
       const search=el('input',{type:'search',placeholder:'Search values','aria-label':`Search values ${key}`}),options=el('div',{class:'facet-values'});
       const drawValues=()=>{
-        const filtered=entries.filter(([,row])=>String(row.value).toLowerCase().includes(search.value.toLowerCase()));let limit=200;
+        const filtered=entries.filter(([,row])=>facetLabel(row.value).toLowerCase().includes(search.value.toLowerCase()));let limit=200;
         const mount=()=>options.replaceChildren(...filtered.slice(0,limit).map(([token,row])=>{
-          const check=el('input',{type:'checkbox',checked:selected.has(token),'aria-label':`Include ${key}: ${row.value}`,onchange:()=>{const next=new Set(selected);if(check.checked)next.add(token);else next.delete(token);if(next.size)propertyFilters.set(key,next);else propertyFilters.delete(key);resetBrowsing();render();}});
-          return el('label',{},check,`${row.value} · ${row.ids.size}`);
+          const check=el('input',{type:'checkbox',checked:selected.has(token),'aria-label':`Include ${key}: ${facetLabel(row.value)}`,onchange:()=>{const next=new Set(selected);if(check.checked)next.add(token);else next.delete(token);if(next.size)propertyFilters.set(key,next);else propertyFilters.delete(key);resetBrowsing();render();}});
+          return el('label',{},check,`${facetLabel(row.value)} · ${row.ids.size}`);
         }),...(filtered.length>limit?[button('More values',()=>{limit+=200;mount();})]:[]));mount();
       };
       search.oninput=drawValues;drawValues();
@@ -139,6 +156,7 @@ function context(item=null) {
   row('File',`${focused.kind} · ${formatBytes(focused.size)}`);
   row('Metadata',focused.metadataStatus||'No recognised metadata');
   if(focused.filename){row('Output number',String(focused.filename.index).padStart(6,'0')+(focused.filename.worker===null?'':'.'+focused.filename.worker));for(const [key,value] of Object.entries(focused.filename.properties))row(key,Array.isArray(value)?JSON.stringify(value):String(value));}
+  for(const [key,value] of Object.entries(focused.runSets?.values||{}))row(key,Array.isArray(value)?JSON.stringify(value):facetLabel(value));
   for(const [key,value] of Object.entries(focused.derivedProperties||{}))row(key,Array.isArray(value)?JSON.stringify(value):String(value));
   if(m?.spatial){row('Spatial frame',`${m.spatial.frame||'Unspecified'} · ${m.spatial.units||'units unknown'}`);row('Placement',cornersFor(m)?'Registered image plane':m.spatial.mapping==='camera-focal-plane'?'Camera focal plane only':m.spatial.state||'Unavailable');if(m.spatial.scope)row('Scope',m.spatial.scope);}
   if(focused.spatialWarning)host.append(warning(focused.spatialWarning));
@@ -204,7 +222,7 @@ function renderHierarchyTools() {
 }
 function renderHierarchy() {
   for(const branch of $('library').querySelectorAll('[data-group-path]'))hierarchyExpansion.set(branch.dataset.groupPath,branch.open);
-  const tree=groupTree(hierarchyItems,hierarchyKeys),filter=$('filter').value.toLowerCase();
+  const tree=groupTree(hierarchyItems,hierarchyKeys,[],runRules),filter=$('filter').value.toLowerCase();
   const draw=nodes=>nodes.filter(node=>node.items.some(i=>i.name.toLowerCase().includes(filter))||String(node.label).toLowerCase().includes(filter)).map(node=>{
     const identity=JSON.stringify(node.path),active=identity===JSON.stringify(hierarchyPath);
     const label=String(node.label),row=el('div',{class:'group-top'},selectionControl(node.items,`Display group ${node.path.map(([key,value])=>key+'='+value).join(' / ')}`),button(`${label} · ${node.items.length}`,()=>{hierarchyPath=node.path;selected='*';mode='gallery';resetBrowsing();render();},{class:'group-name','aria-pressed':active}));
@@ -222,7 +240,7 @@ function renderLibrary() {
   $('library').replaceChildren(button('All outputs',()=>{selected='*';hierarchyPath=[];folderLocation=null;render();},{class:'all-outputs','aria-pressed':selected==='*'}),...groups.filter(g=>g.name.toLowerCase().includes(filter)||g.items.some(i=>i.name.toLowerCase().includes(filter))).map(g=>{
     const check=selectionControl(g.items,`Display ${g.name}`);
     const counts=new Map();for(const item of g.items)counts.set(item.kind,(counts.get(item.kind)||0)+1);
-    const labels={image:'image',mesh:'model',table:'table',text:'text file',audio:'audio file',video:'video',file:'file'};
+    const labels={image:'image',mesh:'model',table:'table',text:'text file',audio:'audio file',video:'video',file:'file',folder:'folder'};
     const badges=[...counts].map(([kind,count])=>el('span',{class:'badge'},`${count} ${labels[kind]||kind}${count===1?'':'s'}`));
     if(g.sequences.length)badges.push(el('span',{class:'badge'},`${g.sequences.length} sequences`));
     return el('div',{class:`group-item${g.id===group()?.id?' selected':''}`},el('div',{class:'group-top'},check,button(groupLabel(g),()=>{if(selected!==g.id){selected=g.id;mode='gallery';render();}},{class:'group-name',title:g.name})),!g.visible?el('div',{class:'group-range'},g.range):null,el('div',{class:'group-counts'},badges));
@@ -236,7 +254,7 @@ function openFile(item) {
 function fileCard(item) {
   const visible=visibility.get(item.id)!==false,selected=galleryItem(group())?.id===item.id;
   const check=selectionControl([item],`Show preview ${basename(item.name)}`);
-  const preview=item.kind==='image'?el('img',{src:item.url,alt:basename(item.name),loading:'lazy'}):el('span',{class:'file-symbol'},({mesh:'◇',table:'▤',text:'≡',video:'▷',audio:'♫'})[item.kind]||'▱');
+  const preview=item.kind==='image'?el('img',{src:item.url,alt:basename(item.name),loading:'lazy'}):el('span',{class:'file-symbol'},({mesh:'◇',table:'▤',text:'≡',video:'▷',audio:'♫',folder:'▣'})[item.kind]||'▱');
   const card=el('article',{class:`card${selected?' selected':''}`,'data-file-id':item.id});
   if(visible)card.append(button(preview,()=>selectItem(item),{class:'card-preview','data-select-file':item.id,'aria-pressed':selected,'aria-label':`Select ${basename(item.name)}`,ondblclick:()=>openFile(item)}));
   card.append(el('div',{class:'card-info'},el('div',{class:'file-relative-path',title:item.relativePath||item.name},item.relativePath||item.name),el('div',{class:'card-coordinate'},item.sequence?`${item.sequence.axis.toUpperCase()} = ${item.sequence.value} ${item.sequence.units==='unknown'?'':item.sequence.units||''}`:item.kind),el('div',{class:'group-top'},check,button(basename(item.name),()=>selectItem(item),{class:'group-name card-title',title:basename(item.name)})),el('div',{class:'card-bottom'},el('span',{class:'subtle'},item.sequence?.inferred?'Filename order':formatBytes(item.size)),button('Open',()=>openFile(item),{class:'card-open','aria-label':`Open ${basename(item.name)}`}))));
@@ -354,13 +372,38 @@ async function addFiles(records,{replace=false,label=null,sources=[]}={}) {
     if(records.length>50000)throw Error('Selection exceeds 50,000 files; choose a smaller folder');
     const number=importNumber+1,names=new Set();
     for(const record of records){const blob=record.file||record,name=record.path||blob.webkitRelativePath||blob.name;if(name.split('/').includes('.output-index'))continue;if(names.has(name)){nextIssues.push(`Duplicate selected path skipped: ${name}`);continue;}names.add(name);
-      const url=URL.createObjectURL(blob);next.push({id:`local-${serial++}`,name:`Import ${number}/${name}`,scope:`Import ${number}${name.includes('/')?'/'+name.split('/')[0]:''}`,root:`Import ${number}/${name.includes('/')?name.split('/')[0]:'Selected files'}`,rootLabel:name.includes('/')?name.split('/')[0]:'Selected files',relativePath:name.includes('/')?name.slice(name.indexOf('/')+1):name,size:blob.size,url,blob,bytes:()=>blob.arrayBuffer(),text:()=>blob.text()});}
-    nextIssues.push(...await attachMetadata(next));
+      const place={id:`local-${serial++}`,name:`Import ${number}/${name}`,scope:`Import ${number}${name.includes('/')?'/'+name.split('/')[0]:''}`,root:`Import ${number}/${name.includes('/')?name.split('/')[0]:'Selected files'}`,rootLabel:name.includes('/')?name.split('/')[0]:'Selected files',relativePath:name.includes('/')?name.slice(name.indexOf('/')+1):name,...runFields(record)};
+      // A folder a run published is one entry, and nothing is read from it.
+      if(record.kind==='folder'){next.push({...place,size:record.size,url:''});continue;}
+      const url=URL.createObjectURL(blob);next.push({...place,size:blob.size,url,blob,bytes:()=>blob.arrayBuffer(),text:()=>blob.text()});}
+    nextIssues.push(...await attachRunAwareMetadata(next));await prepareRuns(next,sources);
     // Open replaces the session only after the new selection has been read.
     // Add files and drops retain their additive behaviour.
     if(replace||items.some(i=>i.demo))clear({redraw:false});
     importNumber=number;folderSources.push(...sources.map(source=>({...source,root:`Import ${number}/${source.root}`})));if(!records.length&&label&&!sources.length)folderSources.push({root:`Import ${number}/${label}`,label,folders:[]});issues.push(...nextIssues);items.push(...next);committed=true;if(replace)selected='*';await filenameRules.refresh();regroup();render();localLibrary.remember(records,label||next[0]?.rootLabel,sources);
-  } catch(error){if(!committed)for(const item of next)URL.revokeObjectURL(item.url);$('notice').append(warning(error.message));}finally{setBusy(false);}
+  } catch(error){if(!committed)for(const item of next)if(item.url)URL.revokeObjectURL(item.url);$('notice').append(warning(error.message));}finally{setBusy(false);}
+}
+// A dropped run, as its record says: its publications and their metadata, one Import of its own.
+async function addRun(run,name) {
+  const records=[];
+  for(const entry of run.publications){
+    const about={output:entry.output,stage:entry.stage,publication:entry.publication,properties:entry.properties,sweepValues:entry.sweepValues};
+    if(entry.folder)records.push({...about,path:`${name}/${entry.publication}`,kind:'folder',files:entry.contents.length,size:entry.contents.reduce((total,file)=>total+file.size,0)});
+    else records.push({...about,path:`${name}/${entry.publication}`,file:entry.file});
+    if(entry.metadata)records.push({path:`${name}/${entry.metadata}`,file:entry.metadataFile,describes:entry.publication});
+  }
+  await addFiles(records,{label:name,sources:[{root:name,label:name,folders:[],run:run.state}]});
+}
+// What was dropped: each folder holding a run record is read through it, without
+// reading its working folders; everything else is added as files.
+async function dropped(data) {
+  const tops=[...data.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean),files=[...data.files],others=[];
+  for(const top of tops){
+    const recorded=top.isDirectory&&await new Promise(resolve=>top.getFile('run.json',{},()=>resolve(true),()=>resolve(false)));
+    const run=recorded?await (await runModule()).readRunFolder(runRules.entrySource(top)):null;
+    if(run)await addRun(run,top.name);else others.push(top);
+  }
+  if(others.length||!tops.length)await addFiles(await droppedEntries(others,files));
 }
 async function openRecords(records,{replace=true,label='Local collection',sources=[]}={}) {
   if(loading)return;
@@ -374,7 +417,7 @@ async function openRecords(records,{replace=true,label='Local collection',source
         bytes:async()=>{const response=await fetch(url);if(!response.ok)throw Error('File changed or is unavailable; reopen the folder');return response.arrayBuffer();},
         text:async()=>{const response=await fetch(url);if(!response.ok)throw Error('File changed or is unavailable; reopen the folder');return response.text();}};
     });
-    const nextIssues=await attachMetadata(next);
+    const nextIssues=await attachRunAwareMetadata(next);await prepareRuns(next,sources);
     if(replace||items.some(item=>item.demo))clear({redraw:false});
     folderSources.push(...sources.map(source=>({...source,root:batch+'/'+source.root})));
     items.push(...next);issues.push(...nextIssues);if(replace)selected='*';await filenameRules.refresh();regroup();render();
@@ -399,8 +442,8 @@ function confirmClose() {
   dialog.onclose=()=>{dialog.remove();(document.querySelector('.closed-message button')||$('close-viewer')).focus();};document.body.append(dialog);dialog.showModal();cancel.focus();
 }
 
-async function droppedEntries(data) {
-  const entries=[...data.items].map(i=>i.webkitGetAsEntry?.()).filter(Boolean),records=[];
+async function droppedEntries(entries,files) {
+  const records=[];
   async function visit(entry,path='') {
     if(entry.isDirectory&&entry.name==='.output-index')return;
     if(records.length>=50000)throw Error('Drop exceeds 50,000 files; select a smaller folder');
@@ -408,7 +451,7 @@ async function droppedEntries(data) {
     else if(entry.isDirectory){const reader=entry.createReader();for(;;){const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!batch.length)break;for(const child of batch)await visit(child,path+entry.name+'/');}}
   }
   if(entries.length){for(const entry of entries)await visit(entry);return records;}
-  return [...data.files];
+  return files;
 }
 $('open-files').onclick=()=>$('files').click();$('open-folder').onclick=()=>localLibrary.choose(true);$('add-folder').onclick=()=>localLibrary.choose(false);
 $('type-filter').onchange=()=>{selected='*';resetBrowsing();render();};$('recursive').onchange=()=>{selected='*';resetBrowsing();render();};$('library-view').onchange=()=>{syncLibraryView();if(['recent','runs'].includes($('library-view').value))localLibrary.refresh();};
@@ -422,7 +465,7 @@ locationQuery.addEventListener('change',positionLocation);positionLocation();
 new ResizeObserver(()=>{$('main').style.setProperty('--workspace-height',`${$('workspace-controls').getBoundingClientRect().height}px`);}).observe($('workspace-controls'));
 $('close-viewer').onclick=confirmClose;
 $('demo').onclick=loadDemo;$('clear').onclick=()=>{if(!loading)clear();};$('filter').oninput=render;
-let dragDepth=0;document.addEventListener('dragover',e=>{e.preventDefault();});document.addEventListener('dragenter',e=>{e.preventDefault();dragDepth++;document.body.classList.add('drop-active');});document.addEventListener('dragleave',()=>{if(--dragDepth<=0)document.body.classList.remove('drop-active');});document.addEventListener('drop',async e=>{e.preventDefault();dragDepth=0;document.body.classList.remove('drop-active');try{await addFiles(await droppedEntries(e.dataTransfer));}catch(error){$('notice').append(warning(error.message));}});
+let dragDepth=0;document.addEventListener('dragover',e=>{e.preventDefault();});document.addEventListener('dragenter',e=>{e.preventDefault();dragDepth++;document.body.classList.add('drop-active');});document.addEventListener('dragleave',()=>{if(--dragDepth<=0)document.body.classList.remove('drop-active');});document.addEventListener('drop',async e=>{e.preventDefault();dragDepth=0;document.body.classList.remove('drop-active');try{await dropped(e.dataTransfer);}catch(error){$('notice').append(warning(error.message));}});
 window.addEventListener('beforeunload',()=>{filenameRules.cancel();dispose();for(const item of items)if(item.blob)URL.revokeObjectURL(item.url);});
 render();
 try {
@@ -430,13 +473,13 @@ try {
   const collection=new URL(location.href).searchParams.get('collection');
   const response=await fetch(localURL(collection?'api/inventory?id='+encodeURIComponent(collection):'inventory.json'));
   if(response.ok&&response.headers.get('content-type')?.includes('application/json')){
-    const records=await response.json();
+    const records=await parseRecords(await response.text());
     const incoming=records.map(record=>({...record,id:`server-${record.id}`,url:localURL(record.url),bytes:async()=>{const r=await fetch(localURL(record.url));if(!r.ok)throw Error('File is no longer available');return r.arrayBuffer();},text:async()=>{const r=await fetch(localURL(record.url));if(!r.ok)throw Error('File is no longer available');return r.text();}}));
-    issues.push(...await attachMetadata(incoming));items.push(...incoming);selected='*';await filenameRules.refresh();regroup();render();
+    issues.push(...await attachRunAwareMetadata(incoming));await prepareRuns(incoming);items.push(...incoming);selected='*';await filenameRules.refresh();regroup();render();
   }
 } catch(error){$('notice').append(warning(`Could not read the initial collection: ${error.message}`));}finally{setBusy(false);}
 const librarySnapshot=await localLibrary.refresh();
-if(!folderSources.length&&librarySnapshot?.collections.length){const identity=new URL(location.href).searchParams.get('collection');const collection=identity?librarySnapshot.collections.find(row=>row.id===identity):librarySnapshot.collections[0];if(collection){folderSources=collection.sources||[];render();}}
+if(!folderSources.length&&librarySnapshot?.collections.length){const identity=new URL(location.href).searchParams.get('collection');const collection=identity?librarySnapshot.collections.find(row=>row.id===identity):librarySnapshot.collections[0];if(collection){folderSources=collection.sources||[];await prepareRuns([],folderSources);render();}}
 if(parent===window&&librarySnapshot?.preferences){preferences.apply(librarySnapshot.preferences.theme,{save:false});preferences.setCollapsed(librarySnapshot.preferences.sidebarCollapsed);}
 libraryReady=true;setBusy(false);
 // Integration state for embedding and browser acceptance checks.

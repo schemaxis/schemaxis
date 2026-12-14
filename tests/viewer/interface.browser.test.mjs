@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {mkdir} from 'node:fs/promises';
-import {launch} from '../../src/schemaxis/studio_ui/tests/fixtures/editor/cdp.mjs';
+import {launch} from '../browser/cdp.mjs';
 const root=fileURLToPath(new URL('../../src/schemaxis_viewer/web/',import.meta.url));
 const shots=process.env.VIEWER_SCREENSHOTS;
 const choose=(s,selector)=>s.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);

@@ -1,0 +1,35 @@
+{
+ "version": "schemaxis.workflow/2",
+ "settings": {"height": 5, "width": 2, "source": "box.m4"},
+ "stages": [
+  {"id": "make", "document": {
+    "version": "schemaxis.command/1",
+    "command": ["m4", {"$expr": "'-DHEIGHT=' + text(height)"}, {"$expr": "'-DWIDTH=' + text(width)"}, "box.m4"],
+    "inputs": {"box.m4": {"$document": "/settings/source"}},
+    "stdout": "box.txt",
+    "outputs": {"text": {"path": "box.txt", "type": "text"}}}},
+  {"id": "dump", "document": {
+    "version": "schemaxis.command/1",
+    "command": ["xxd", "box.txt"],
+    "inputs": {"box.txt": {"source": {"$artifact": "make", "name": "text"}, "type": "text"}},
+    "stdout": "box.hex",
+    "outputs": {"hex": {"path": "box.hex", "type": "text"}}}},
+  {"id": "count", "document": {
+    "version": "schemaxis.command/1",
+    "command": ["wc", "-c"],
+    "inputs": {"in.txt": {"$artifact": "make", "name": "text"}},
+    "stdin": "in.txt",
+    "stdout": "bytes.txt",
+    "outputs": {"bytes": {"path": "bytes.txt", "type": "scalar", "value": "json"}}}},
+  {"id": "note", "document": {
+    "version": "schemaxis.command/1",
+    "command": ["sh", "-c", {"$expr": "'echo ' + text(stages.count.bytes * 2) + ' > note.txt'"}],
+    "outputs": {"note": {"path": "note.txt", "type": "text"}}}},
+  {"id": "names", "document": {
+    "version": "schemaxis.command/1",
+    "command": ["sort", "names.txt"],
+    "inputs": {"names.txt": "names.txt"},
+    "stdout": "sorted.txt",
+    "outputs": {"sorted": {"path": "sorted.txt", "type": "text"}}}}
+ ]
+}

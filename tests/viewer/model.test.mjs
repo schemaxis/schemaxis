@@ -54,6 +54,31 @@ test('metadata ownership and hash must match; foreign sidecars remain ordinary f
  delete target.metadata;side=make({version:VERSION,artifact:{file:'slice.png',sha256:'0'.repeat(64)},spatial});
  assert.match((await attachMetadata([target,side]))[0],/mismatch/);assert.equal(target.metadata,undefined);
 });
+test('a run record decides: a published .metadata.json stays visible, a declared sidecar is never shown',async()=>{
+ const bytes=new TextEncoder().encode('image').buffer;
+ const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',bytes)).toString('hex');
+ const row=(relativePath,fields)=>({root:'r',relativePath,name:'run/'+relativePath,...fields});
+ const own={version:VERSION,artifact:{file:'report',sha256:hash}};
+ const published=row('outputs/tool/report.metadata.json',{output:'report',size:50,text:async()=>JSON.stringify(own)});
+ assert.deepEqual(await attachMetadata([published]),[]);assert.equal(published.isMetadata,undefined);
+ const picture=row('outputs/view/picture.png',{output:'picture',size:5,bytes:async()=>bytes});
+ const sidecar=(text,size=50)=>row('outputs/view/picture.png.metadata.json',{describes:'outputs/view/picture.png',size,text});
+ for(const [what,side] of [['foreign',sidecar(async()=>JSON.stringify({version:'other/1'}))],
+   ['not JSON',sidecar(async()=>'{not json')],['unreadable',sidecar(async()=>{throw Error('gone');})],
+   ['too large',sidecar(async()=>JSON.stringify(own),3*1024*1024)]]){
+  const warnings=await attachMetadata([picture,side]);
+  assert.equal(side.isMetadata,true,what);assert.equal(warnings.length,1,what);assert.equal(picture.metadata,undefined,what);
+ }
+ const good=sidecar(async()=>JSON.stringify({...own,artifact:{file:'picture.png',sha256:hash}}));
+ assert.deepEqual(await attachMetadata([picture,good]),[]);assert.equal(good.isMetadata,true);assert.equal(picture.metadataStatus,'SHA-256 matched');
+ delete picture.metadata;delete picture.metadataStatus;
+ const wrong=sidecar(async()=>JSON.stringify({...own,artifact:{file:'picture.png',sha256:'0'.repeat(64)}}));
+ assert.match((await attachMetadata([picture,wrong]))[0],/mismatch/);assert.equal(wrong.isMetadata,true);assert.equal(picture.metadata,undefined);
+ // An ordinary folder still finds its sidecars by name.
+ const loose={name:'root/slice.png',size:5,bytes:async()=>bytes};
+ const found={name:'root/slice.png.metadata.json',size:50,text:async()=>JSON.stringify({...own,artifact:{file:'slice.png',sha256:hash}})};
+ assert.deepEqual(await attachMetadata([loose,found]),[]);assert.equal(found.isMetadata,true);assert.equal(loose.metadataStatus,'SHA-256 matched');
+});
 test('OBJ triangulates polygons, supports negative indices, rejects bad vertices',()=>{
  const bytes=s=>new TextEncoder().encode(s).buffer;
  assert.equal(meshFromBytes(bytes('v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf -4 -3 -2 -1'),'a.obj').length,18);

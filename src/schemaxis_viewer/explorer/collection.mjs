@@ -1,14 +1,17 @@
 // Copyright (C) 2026 David L. F. Gaden. SPDX-License-Identifier: Apache-2.0
 // The opened collection: files, companions, folders and every property source
-// (file facts, Schemaxis filenames, automatic sequences, user patterns and
-// companion metadata), plus filtering, facets and grouping into sequences.
+// (file facts, Schemaxis filenames, a run's record, automatic sequences, user
+// patterns and companion metadata), plus filtering, facets and grouping into
+// sequences.
 
 import {naturalCompare, fileKind, extension, companionBase, parseSchemaxisName, compareValues, formatValue, KIND_LABELS}
   from './names.mjs';
 import {detectSequences} from './sequences.mjs';
 import {extractRuleProperties} from './rules.mjs';
+import {isNumericValue, parseExact, publicationSets, sweepSets} from './runs.mjs';
 
-export const SOURCE_LABELS = {file: 'file', name: 'filename', auto: 'sequence', pattern: 'pattern', meta: 'metadata'};
+export const SOURCE_LABELS = {file: 'file', name: 'filename', run: 'run record', auto: 'sequence', pattern: 'pattern',
+  meta: 'metadata'};
 const ORDER_CANDIDATES = ['pos', 'time', 'frame', 'n', 'n1'];
 const CAPTION_SKIP = new Set(['type', 'folder', 'scene', 'sequence', 'n', 'n1', 'n2', 'n3', 'name', 'placed', 'tags']);
 const SEQUENCE_ORDER = ['pos', 'frame', 'time'];
@@ -32,8 +35,10 @@ export const HASH_LIMIT = 256 * 1024 * 1024;
 
 export function metadataProblem(item, metadata) {
   if (metadata?.version !== METADATA_VERSION) return 'not Schemaxis artifact metadata; not applied';
+  if (item.kind === 'folder') return 'describes a folder, which the browser cannot check; not applied';
   if (metadata.artifact?.file !== item.name) return 'names a different file; not applied';
-  if (!/^[a-f0-9]{64}$/i.test(metadata.artifact?.sha256 || '')) return 'SHA-256 is absent or invalid; not applied';
+  const digest = metadata.artifact?.sha256;
+  if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/i.test(digest)) return 'SHA-256 is absent or invalid; not applied';
   if (item.size > HASH_LIMIT) return 'file is too large to verify in the browser (256 MiB); not applied';
   return null;
 }
@@ -55,22 +60,38 @@ export class Collection {
     this.items = [];
     this.byId = new Map();
     this.roots = new Map();
+    this.runs = new Map();
+    this.suspects = [];   // folders shown whole that look like a run whose record could not be read
+    for (const source of sources || []) {
+      if (Array.isArray(source.suspect)) this.suspects.push(...source.suspect);
+      if (source.suspect?.length && !this.roots.has(source.root)) this.roots.set(source.root, source.label || source.root);
+      if (!plainObject(source.run)) continue;
+      this.runs.set(source.root, source.run);
+      if (!this.roots.has(source.root)) this.roots.set(source.root, source.label || source.root);
+    }
     const companions = new Map();
     for (const record of records) {
       const relative = record.relativePath || record.name;
       const root = record.root || 'selected-files';
       const key = root + '/' + relative;
       this.roots.set(root, record.rootLabel || root);
-      const base = companionBase(relative);
-      if (base !== null) {
-        companions.set(root + '/' + base, record);
+      const output = typeof record.output === 'string' ? record.output : null;
+      const described = typeof record.describes === 'string' ? root + '/' + record.describes : null;
+      const base = output === null && described === null ? companionBase(relative) : null;
+      if (described !== null || base !== null) {
+        companions.set(described ?? root + '/' + base, record);
         continue;
       }
       const name = basename(relative);
+      const folder = output !== null && record.kind === 'folder';
       const item = {id: String(record.id), name, root, relative, key, folder: dirname(key), path: '',
-        ext: extension(name), kind: fileKind(name), size: record.size, url: record.url, file: record.file || null,
-        sx: parseSchemaxisName(name), companion: null, meta: null, spatial: null, seq: null, family: null,
-        props: {}, sources: {}};
+        ext: folder ? '' : extension(name), kind: folder ? 'folder' : fileKind(name), size: record.size,
+        files: folder && Number.isFinite(record.files) ? record.files : null, url: folder ? '' : record.url,
+        file: record.file || null, sx: output === null ? parseSchemaxisName(name) : null, output,
+        stage: output !== null && typeof record.stage === 'string' ? record.stage : null,
+        run: output !== null && plainObject(record.properties) ? record.properties : null,
+        recordSets: output !== null ? sweepSets(record.sweepValues) : null, sets: null, setKeys: new Set(),
+        companion: null, meta: null, spatial: null, seq: null, family: null, props: {}, sources: {}};
       this.items.push(item);
       this.byId.set(item.id, item);
     }
@@ -81,8 +102,14 @@ export class Collection {
         size: companion.size, file: companion.file || null};
     }
     this.items.sort((a, b) => naturalCompare(a.key, b.key));
+    const stages = new Map();
+    for (const item of this.items) if (item.output !== null) {
+      const name = item.root + '/' + item.output;
+      stages.set(name, (stages.get(name) || new Set()).add(item.stage));
+    }
+    for (const item of this.items) item.stageShown = item.output !== null && stages.get(item.root + '/' + item.output).size > 1;
     this.folders = this.buildFolders(sources);
-    const sequences = detectSequences(this.items.filter(item => !item.sx)
+    const sequences = detectSequences(this.items.filter(item => !item.sx && item.output === null)
       .map(item => ({id: item.id, folder: item.folder, name: item.name})));
     for (const [id, sequence] of sequences) this.byId.get(id).seq = sequence;
     this.rules = [];
@@ -111,6 +138,10 @@ export class Collection {
     for (const source of sources || []) {
       if (!this.roots.has(source.root)) continue;
       for (const folder of source.folders || []) ensure(source.root + '/' + folder);
+      for (const suspect of source.suspect || []) {
+        const key = suspect.path ? source.root + '/' + suspect.path : source.root;
+        ensure(key).suspect = suspect;
+      }
     }
     for (const item of this.items) {
       ensure(item.folder).files++;
@@ -157,13 +188,22 @@ export class Collection {
       else item.seq.values.forEach((value, index) => put(`n${index + 1}`, value, 'auto'));
     }
     if (item.sx) for (const [key, value] of Object.entries(item.sx.properties)) put(key, value, 'name');
+    const record = item.output !== null ? recordValues(item) : null;
+    if (record) {
+      for (const [key, value] of Object.entries(record.values)) put(key, value, record.source);
+      const names = Object.keys(record.values);
+      put(names.includes('output') ? 'output name' : 'output', item.output, 'run');
+      if (item.stage !== null) put(names.includes('stage') ? 'stage name' : 'stage', item.stage, 'run');
+    }
+    item.sets = record?.sets || null;
+    item.setKeys = new Set(record ? record.setKeys : []);
     for (const [key, value] of Object.entries(ruleValues || {})) put(key, value, 'pattern');
     const declared = item.metaVerified ? item.meta.properties : null;
-    if (declared && typeof declared === 'object' && !Array.isArray(declared)) {
+    if (plainObject(declared)) {
       for (const [key, value] of Object.entries(declared)) {
         const plain = (Array.isArray(value) ? value : [value]).every(v => v === null || ['string', 'boolean'].includes(typeof v)
-          || (typeof v === 'number' && Number.isFinite(v)));
-        if (plain) put(key, value, 'meta');
+          || isNumericValue(v));
+        if (plain && !item.setKeys.has(key)) put(key, value, 'meta');
       }
     }
     if (item.spatial) put('placed', 'in 3D', 'meta');
@@ -173,10 +213,31 @@ export class Collection {
   }
 }
 
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// A publication's sweep values: from the record, else from its verified metadata,
+// whose properties stand in for the plan's where the record has none.
+function recordValues(item) {
+  const declared = item.metaVerified && plainObject(item.meta.properties) ? item.meta.properties : null;
+  const values = publicationSets(item.recordSets, item.metaVerified ? item.meta.sweepValues : null, item.run ?? declared);
+  if (!item.run && !item.recordSets && declared && values.source === 'run') values.source = 'meta';
+  return values;
+}
+
 function familyOf(item) {
+  if (item.output !== null) {
+    if (item.kind === 'folder' || item.sets?.length !== 1) return null;
+    const p = item.sets[0];
+    const order = SEQUENCE_ORDER.find(key => isNumericValue(p[key]));
+    if (!order) return null;
+    const chips = [['output', item.output], ...Object.keys(p).filter(key => key !== order).sort().map(key => [key, p[key]])];
+    return {id: 'run:' + item.folder + JSON.stringify(chips), chips, order, label: null, folder: item.props.folder};
+  }
   if (item.sx) {
     const p = item.sx.properties;
-    const order = SEQUENCE_ORDER.find(key => typeof p[key] === 'number');
+    const order = SEQUENCE_ORDER.find(key => isNumericValue(p[key]));
     if (!order) return null;
     const chips = Object.keys(p).filter(key => key !== order && key !== 'scene').sort().map(key => [key, p[key]]);
     return {id: 'sx:' + item.folder + JSON.stringify(chips), chips, order, label: null, folder: item.props.folder};
@@ -189,13 +250,30 @@ export function memberTokens(value) {
   return (Array.isArray(value) ? value : [value]).map(member => JSON.stringify(member));
 }
 
+// The sets of sweep values of a run's publication that every filter on a sweep
+// allows at once, so that values from different sets are never combined.
+export function matchingSets(item, filters, skipKey = null) {
+  const joint = [...filters].filter(([key, tokens]) => key !== skipKey && tokens.size && item.setKeys.has(key));
+  return item.sets.filter(set => joint.every(([key, tokens]) => Object.hasOwn(set, key)
+    && tokens.has(JSON.stringify(set[key]))));
+}
+
 export function matchesFilters(item, filters, skipKey = null) {
   for (const [key, tokens] of filters) {
-    if (key === skipKey || !tokens.size) continue;
+    if (key === skipKey || !tokens.size || item.setKeys?.has(key)) continue;
     if (!Object.hasOwn(item.props, key)) return false;
     if (!memberTokens(item.props[key]).some(token => tokens.has(token))) return false;
   }
-  return true;
+  return !item.sets || matchingSets(item, filters, skipKey).length > 0;
+}
+
+function facetMembers(item, key, filters) {
+  if (!item.setKeys?.has(key)) return Array.isArray(item.props[key]) ? item.props[key] : [item.props[key]];
+  const members = new Map();
+  for (const set of matchingSets(item, filters, key)) {
+    if (Object.hasOwn(set, key)) members.set(JSON.stringify(set[key]), set[key]);
+  }
+  return [...members.values()];
 }
 
 export function matchesSearch(item, query) {
@@ -219,15 +297,14 @@ export function facets(items, filters) {
     const values = new Map();
     for (const item of items) {
       if (!Object.hasOwn(item.props, key) || !matchesFilters(item, filters, key)) continue;
-      const members = Array.isArray(item.props[key]) ? item.props[key] : [item.props[key]];
-      for (const member of members) {
+      for (const member of facetMembers(item, key, filters)) {
         const token = JSON.stringify(member);
         if (!values.has(token)) values.set(token, {token, value: member, count: 0});
         values.get(token).count++;
       }
     }
     const selected = filters.get(key) || new Set();
-    for (const token of selected) if (!values.has(token)) values.set(token, {token, value: JSON.parse(token), count: 0});
+    for (const token of selected) if (!values.has(token)) values.set(token, {token, value: parseExact(token), count: 0});
     const list = [...values.values()].sort((a, b) => compareValues(a.value, b.value));
     for (const entry of list) entry.checked = selected.has(entry.token);
     if (!selected.size && !list.some(entry => entry.count > 0)) continue;
@@ -258,7 +335,7 @@ export function sortItems(items, key) {
 function automaticOrder(items) {
   for (const key of ORDER_CANDIDATES) {
     const values = items.map(item => item.props[key]);
-    if (values.every(value => typeof value === 'number') && new Set(values).size > 1) return key;
+    if (values.every(isNumericValue) && new Set(values.map(value => JSON.stringify(value))).size > 1) return key;
   }
   return '@name';
 }

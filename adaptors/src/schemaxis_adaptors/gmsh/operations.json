@@ -1,0 +1,21 @@
+{
+ "readSTEP": {
+  "native": "gmsh.model.occ.importShapes",
+  "meaning": "Read a STEP solid in millimetres for meshing.",
+  "search": ["import", "CAD", "STEP", "solid"],
+  "options": {
+   "file": {"type": "file", "required": true, "meaning": "A STEP file containing the solid."}
+  }
+ },
+ "tetrahedral": {
+  "native": "gmsh.model.mesh.generate",
+  "meaning": "Mesh the imported solid with tetrahedra and save its volume and boundary groups.",
+  "search": ["mesh", "tetrahedra", "tet", "volume", "physical groups"],
+  "inputs": {"input": "solid"},
+  "options": {
+   "size": {"type": "number", "required": true, "meaning": "Positive target element size in millimetres."},
+   "volumeName": {"type": "text", "default": "volume", "meaning": "Name of the physical group of volumes."},
+   "boundaryName": {"type": "text", "default": "boundary", "meaning": "Name of the physical group of boundary faces."}
+  }
+ }
+}

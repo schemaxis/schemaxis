@@ -5,6 +5,7 @@
 const SVG = 'http://www.w3.org/2000/svg';
 
 const ICONS = {
+  alert: 'M12 3l10 18H2zM12 10v5M12 18h.01',
   menu: 'M3 6h18M3 12h18M3 18h18',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   folderOpen: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H7l-4 9zM7 10h15l-3 9H3',

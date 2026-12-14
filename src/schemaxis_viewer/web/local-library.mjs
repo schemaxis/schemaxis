@@ -1,24 +1,24 @@
 import {el,button,note,warning} from './ui.mjs';
 const token=new URL(location.href).searchParams.get('token');
 export const localURL=value=>{const url=new URL(value,location.href);if(token)url.searchParams.set('token',token);return url.href;};
-export async function localRequest(route,body) {
+export async function localRequest(route,body,parse) {
   const response=await fetch(localURL('api/'+route),{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store'});
   if(!response.ok){let message;try{message=(await response.json()).fault?.message;}catch{}throw Error(message||`Could not read the local folder (HTTP ${response.status})`);}
-  return response.json();
+  return parse ? parse(await response.text()) : response.json();
 }
-export function createLocalLibrary({openRecords,openBrowserFiles}) {
+export function createLocalLibrary({openRecords,openBrowserFiles,parseRecords}) {
   let available=false,recent=[],browserRecent=[],lastDirectory='',listingSnapshot=null;
   const host=document.querySelector('#recent-library');
   async function refresh(){try{const listing=await localRequest('library');listingSnapshot=listing;available=true;recent=listing.recent||[];}catch{available=false;}render();return listingSnapshot;}
   async function openPaths(paths,{replace=true}={}) {
-    const result=await localRequest('open',{paths});
+    const result=await localRequest('open',{paths},parseRecords);
     await openRecords(result.records,{replace,sources:result.sources,label:paths.map(path=>path.split('/').filter(Boolean).at(-1)).join(', ')});
     await refresh();
   }
   async function reopen(row) {
     try {
       if(row.browser){await openBrowserFiles(row.records,{replace:true,label:row.label,sources:row.sources||[]});return;}
-      if(row.kind==='run'){const records=await localRequest('inventory?id='+encodeURIComponent(row.id));const listing=await refresh();await openRecords(records,{replace:true,label:row.label,sources:listing?.collections.find(item=>item.id===row.id)?.sources||[]});return;}
+      if(row.kind==='run'){const records=await localRequest('inventory?id='+encodeURIComponent(row.id),undefined,parseRecords);const listing=await refresh();await openRecords(records,{replace:true,label:row.label,sources:listing?.collections.find(item=>item.id===row.id)?.sources||[]});return;}
       await openPaths(row.paths);
     }catch(error){host.prepend(warning(error.message));}
   }

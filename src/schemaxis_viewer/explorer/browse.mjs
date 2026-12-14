@@ -16,6 +16,10 @@ export function shortName(item) {
     const values = Object.entries(item.sx.properties).filter(([key]) => key !== 'scene').map(([, value]) => formatValue(value));
     return `${item.sx.ordinal}${item.sx.worker ? '.' + item.sx.worker : ''} · ${values.join(' ')}`;
   }
+  if (item.output !== null) {
+    const output = item.stageShown && item.stage !== null ? `${item.stage} ${item.output}` : item.output;
+    return [output, ...[...item.setKeys].map(key => formatValue(item.props[key]))].join(' · ');
+  }
   return item.name;
 }
 
@@ -25,7 +29,7 @@ export function thumbFor(item) {
     thumb.append(h('img', {src: mediaURL(item), loading: 'lazy', decoding: 'async', alt: '', draggable: 'false'}));
   } else {
     thumb.append(h('span', {class: `kind-icon kind-${item.kind}`}, icon(item.kind === 'other' ? 'other' : item.kind)),
-      h('span', {class: 'ext'}, item.ext || 'file'));
+      h('span', {class: 'ext'}, item.kind === 'folder' ? 'folder' : item.ext || 'file'));
   }
   return thumb;
 }
@@ -51,10 +55,10 @@ function stackTile(group, chips, limit, showFolder) {
     h('div', {class: 'caption'}, middleEllipsis(label, limit)));
 }
 
-function folderTile(node, count) {
+function folderTile(node, count, marker) {
   return h('div', {class: 'tile folder', dataset: {folder: node.key}, title: node.key},
     h('div', {class: 'thumb'}, icon('folder')),
-    h('div', {class: 'caption'}, `${node.name} · ${count}`));
+    h('div', {class: 'caption'}, `${node.name} · ${count}`, marker));
 }
 
 function appendChunked(view, container, entries, make) {
@@ -342,7 +346,7 @@ export class FilesView extends BrowseView {
       const {distinct} = commonChips([...this.groupsById.values()]);
       const showFolder = new Set([...this.groupsById.values()].map(group => group.folder)).size > 1;
       const grid = pane.appendChild(h('div', {class: 'tiles'}));
-      grid.append(...folders.map(([node, count]) => folderTile(node, count)));
+      grid.append(...folders.map(([node, count]) => folderTile(node, count, app.suspectMarker(node.suspect))));
       appendChunked(this, grid, entries, entry => entry.group ? stackTile(entry.group, distinct.get(entry.group.id) || entry.group.chips, limit, showFolder)
         : itemTile(entry.item, middleEllipsis(shortName(entry.item), limit)));
     }
@@ -359,7 +363,7 @@ export class FilesView extends BrowseView {
     const body = table.appendChild(h('tbody'));
     for (const [node, count] of folders) {
       body.append(h('tr', {class: 'tile-row', dataset: {folder: node.key}},
-        h('td', {class: 'name'}, h('span', {class: 'kind-mesh'}, icon('folder')), h('span', {}, node.name)),
+        h('td', {class: 'name'}, h('span', {class: 'kind-mesh'}, icon('folder')), h('span', {}, node.name), this.app.suspectMarker(node.suspect)),
         h('td', {}), h('td', {}, 'Folder'), h('td', {class: 'num'}, `${count} files`)));
     }
     appendChunked(this, body, files, item => h('tr', {dataset: {id: item.id}, title: item.path},

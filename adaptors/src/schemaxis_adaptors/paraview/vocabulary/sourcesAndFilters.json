@@ -1,0 +1,490 @@
+{
+ "sphere": {
+  "native": "Sphere",
+  "meaning": "Make a spherical surface.",
+  "search": [
+   "sphere",
+   "ball",
+   "spherical surface",
+   "round geometry",
+   "Sphere"
+  ],
+  "options": {
+   "centre": {
+    "type": "vector",
+    "sets": "Center",
+    "meaning": "The centre of the geometry."
+   },
+   "radius": {
+    "type": "number",
+    "sets": "Radius",
+    "meaning": "The radius of the surface."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "ThetaResolution",
+    "meaning": "The number of subdivisions around the geometry."
+   }
+  }
+ },
+ "line": {
+  "native": "Line",
+  "meaning": "Make a straight line between two points.",
+  "search": [
+   "line",
+   "segment",
+   "straight path",
+   "endpoints",
+   "Line"
+  ],
+  "options": {
+   "start": {
+    "type": "vector",
+    "sets": "Point1",
+    "meaning": "The first endpoint of the line."
+   },
+   "end": {
+    "type": "vector",
+    "sets": "Point2",
+    "meaning": "The second endpoint of the line."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "Resolution",
+    "meaning": "The number of segments between the endpoints."
+   }
+  }
+ },
+ "normals": {
+  "native": "SurfaceNormals",
+  "meaning": "Compute normals on a polygonal surface.",
+  "search": [
+   "normals",
+   "surface direction",
+   "polygon orientation",
+   "smooth shading",
+   "Surface Normals"
+  ],
+  "options": {
+   "consistency": {
+    "type": "boolean",
+    "sets": "Consistency",
+    "meaning": "Orient neighbouring polygon normals consistently."
+   },
+   "splitting": {
+    "type": "boolean",
+    "sets": "Splitting",
+    "meaning": "Split points at edges sharper than the feature angle."
+   },
+   "featureAngle": {
+    "type": "number",
+    "sets": "FeatureAngle",
+    "meaning": "The angle in degrees above which an edge is sharp."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "reflect": {
+  "native": "Reflect",
+  "meaning": "Reflect geometry across a coordinate plane.",
+  "search": [
+   "reflect",
+   "mirror",
+   "reflection plane",
+   "symmetric geometry",
+   "Reflect"
+  ],
+  "options": {
+   "plane": {
+    "type": "choice",
+    "sets": "Plane",
+    "meaning": "The coordinate plane used for reflection.",
+    "choices": [
+     "X Min",
+     "Y Min",
+     "Z Min",
+     "X Max",
+     "Y Max",
+     "Z Max",
+     "X",
+     "Y",
+     "Z"
+    ]
+   },
+   "centre": {
+    "type": "number",
+    "sets": "Center",
+    "meaning": "The coordinate of an explicitly chosen reflection plane."
+   },
+   "copyInput": {
+    "type": "boolean",
+    "sets": "CopyInput",
+    "meaning": "Keep the original geometry as well as its reflection."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "clip": {
+  "native": "Clip",
+  "meaning": "Keep the part of the input on one side of a plane.",
+  "search": [
+   "clip",
+   "cut",
+   "trim",
+   "half space",
+   "keep one side",
+   "Clip"
+  ],
+  "options": {
+   "origin": {
+    "type": "vector",
+    "sets": "ClipType.Origin",
+    "meaning": "A point on the plane."
+   },
+   "normal": {
+    "type": "vector",
+    "sets": "ClipType.Normal",
+    "meaning": "The direction perpendicular to the cutting plane."
+   },
+   "invert": {
+    "type": "boolean",
+    "sets": "Invert",
+    "meaning": "When false, keep the side towards the plane normal; when true, keep the opposite side."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  },
+  "fixed": {
+   "ClipType": "Plane"
+  }
+ },
+ "shrink": {
+  "native": "Shrink",
+  "meaning": "Shrink each cell towards its own centre.",
+  "search": [
+   "shrink",
+   "separate cells",
+   "smaller cells",
+   "cell gaps",
+   "Shrink"
+  ],
+  "options": {
+   "factor": {
+    "type": "number",
+    "sets": "ShrinkFactor",
+    "meaning": "The fraction of each cell size retained after shrinking."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "elevation": {
+  "native": "Elevation",
+  "meaning": "Make a scalar field from position between two points.",
+  "search": [
+   "elevation",
+   "position field",
+   "height",
+   "linear scalar ramp",
+   "Elevation"
+  ],
+  "options": {
+   "lowPoint": {
+    "type": "vector",
+    "sets": "LowPoint",
+    "meaning": "The position assigned the low end of the scalar range."
+   },
+   "highPoint": {
+    "type": "vector",
+    "sets": "HighPoint",
+    "meaning": "The position assigned the high end of the scalar range."
+   },
+   "range": {
+    "type": "range",
+    "sets": "ScalarRange",
+    "meaning": "The scalar values assigned to the low and high points."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "transform": {
+  "native": "Transform",
+  "meaning": "Translate, rotate or scale the input geometry.",
+  "search": [
+   "transform",
+   "move",
+   "translate",
+   "rotate",
+   "scale",
+   "geometry placement",
+   "Transform"
+  ],
+  "options": {
+   "translate": {
+    "type": "vector",
+    "sets": "Transform.Translate",
+    "meaning": "The displacement in each coordinate direction."
+   },
+   "rotate": {
+    "type": "vector",
+    "sets": "Transform.Rotate",
+    "meaning": "The rotation angles in degrees about each coordinate direction."
+   },
+   "scale": {
+    "type": "vector",
+    "sets": "Transform.Scale",
+    "meaning": "The scale factor in each coordinate direction."
+   },
+   "allVectors": {
+    "type": "boolean",
+    "sets": "TransformAllInputVectors",
+    "meaning": "Transform all input vectors as well as the geometry."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "cone": {
+  "native": "Cone",
+  "meaning": "Make a conical surface.",
+  "search": [
+   "cone",
+   "conical surface",
+   "tapered geometry",
+   "Cone"
+  ],
+  "options": {
+   "centre": {
+    "type": "vector",
+    "sets": "Center",
+    "meaning": "The centre of the geometry."
+   },
+   "direction": {
+    "type": "vector",
+    "sets": "Direction",
+    "meaning": "The direction in which the cone points."
+   },
+   "height": {
+    "type": "number",
+    "sets": "Height",
+    "meaning": "The length along the geometry direction."
+   },
+   "radius": {
+    "type": "number",
+    "sets": "Radius",
+    "meaning": "The radius of the surface."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "Resolution",
+    "meaning": "The number of subdivisions around the geometry."
+   },
+   "capping": {
+    "type": "boolean",
+    "sets": "Capping",
+    "meaning": "Close the ends of the surface."
+   }
+  }
+ },
+ "cylinder": {
+  "native": "Cylinder",
+  "meaning": "Make a cylindrical surface.",
+  "search": [
+   "cylinder",
+   "tube",
+   "cylindrical surface",
+   "round column",
+   "Cylinder"
+  ],
+  "options": {
+   "centre": {
+    "type": "vector",
+    "sets": "Center",
+    "meaning": "The centre of the geometry."
+   },
+   "height": {
+    "type": "number",
+    "sets": "Height",
+    "meaning": "The length of the cylinder along the y direction."
+   },
+   "radius": {
+    "type": "number",
+    "sets": "Radius",
+    "meaning": "The radius of the surface."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "Resolution",
+    "meaning": "The number of subdivisions around the geometry."
+   },
+   "capping": {
+    "type": "boolean",
+    "sets": "Capping",
+    "meaning": "Close the ends of the surface."
+   }
+  }
+ },
+ "plane": {
+  "native": "Plane",
+  "meaning": "Make a rectangular plane.",
+  "search": [
+   "plane",
+   "rectangle",
+   "flat surface",
+   "planar mesh",
+   "Plane"
+  ],
+  "options": {
+   "origin": {
+    "type": "vector",
+    "sets": "Origin",
+    "meaning": "The corner from which the two edges of the rectangle begin."
+   },
+   "point1": {
+    "type": "vector",
+    "sets": "Point1",
+    "meaning": "The corner that defines the first edge of the plane."
+   },
+   "point2": {
+    "type": "vector",
+    "sets": "Point2",
+    "meaning": "The corner that defines the second edge of the plane."
+   },
+   "xResolution": {
+    "type": "integer",
+    "sets": "XResolution",
+    "meaning": "The number of subdivisions along the first edge."
+   },
+   "yResolution": {
+    "type": "integer",
+    "sets": "YResolution",
+    "meaning": "The number of subdivisions along the second edge."
+   }
+  }
+ },
+ "disk": {
+  "native": "Disk",
+  "meaning": "Make a flat annular disk.",
+  "search": [
+   "disk",
+   "disc",
+   "annulus",
+   "ring",
+   "circular surface",
+   "Disk"
+  ],
+  "options": {
+   "innerRadius": {
+    "type": "number",
+    "sets": "InnerRadius",
+    "meaning": "The radius of the circular hole."
+   },
+   "outerRadius": {
+    "type": "number",
+    "sets": "OuterRadius",
+    "meaning": "The radius of the outer circle."
+   },
+   "radialResolution": {
+    "type": "integer",
+    "sets": "RadialResolution",
+    "meaning": "The number of subdivisions between the inner and outer circles."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "CircumferentialResolution",
+    "meaning": "The number of subdivisions around the geometry."
+   }
+  }
+ },
+ "generateIds": {
+  "native": "PointAndCellIds",
+  "meaning": "Give points and cells their integer identifiers as fields.",
+  "search": [
+   "generateIds",
+   "identifiers",
+   "point IDs",
+   "cell IDs",
+   "numbering",
+   "Point And Cell Ids"
+  ],
+  "options": {
+   "pointIds": {
+    "type": "boolean",
+    "sets": "GeneratePointIds",
+    "meaning": "Generate the identifier field on points."
+   },
+   "cellIds": {
+    "type": "boolean",
+    "sets": "GenerateCellIds",
+    "meaning": "Generate the identifier field on cells."
+   },
+   "pointName": {
+    "type": "text",
+    "sets": "PointIdsArrayName",
+    "meaning": "The name of the point identifier field."
+   },
+   "cellName": {
+    "type": "text",
+    "sets": "CellIdsArrayName",
+    "meaning": "The name of the cell identifier field."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "curvature": {
+  "native": "Curvature",
+  "meaning": "Compute Gaussian or mean curvature of a surface.",
+  "search": [
+   "curvature",
+   "surface bending",
+   "Gaussian curvature",
+   "mean curvature",
+   "Curvature"
+  ],
+  "options": {
+   "type": {
+    "type": "choice",
+    "sets": "CurvatureType",
+    "meaning": "The curvature measure to compute.",
+    "choices": [
+     "Gaussian",
+     "Mean"
+    ]
+   },
+   "invertMean": {
+    "type": "boolean",
+    "sets": "InvertMeanCurvature",
+    "meaning": "Reverse the sign of mean curvature."
+   }
+  },
+  "inputs": {
+   "input": "Input"
+  }
+ },
+ "outline": {
+  "native": "Outline",
+  "meaning": "Draw the twelve edges of the input bounding box.",
+  "search": [
+   "outline",
+   "bounding box",
+   "box edges",
+   "bounds",
+   "Outline"
+  ],
+  "options": {},
+  "inputs": {
+   "input": "Input"
+  }
+ }
+}

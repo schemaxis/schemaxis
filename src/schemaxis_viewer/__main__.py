@@ -11,12 +11,15 @@ from .transport import ViewerTransport
 
 from . import WEB_ROOT, CLASSIC_ROOT
 
+# Explorer modules the classic interface also loads: how a run folder is read.
+SHARED_MODULES = {'runs.mjs'}
+
 
 def make_server(inputs=(), port=0, *, history=None, web_root=WEB_ROOT):
     library = LocalLibrary(history)
     initial = library.register(inputs) if inputs else None
     records = library.collections[initial]['records'] if initial else []
-    allowed = {item['id']: item['_path'] for item in records}
+    allowed = {item['id']: item['_path'] for item in records if item.get('kind') != 'folder'}
     fingerprints = {item['id']: (item['_path'].stat().st_size, item['_path'].stat().st_mtime_ns) for item in records}
     token = secrets.token_urlsafe(24)
     prefix = '/' + token + '/'
@@ -39,7 +42,7 @@ def make_server(inputs=(), port=0, *, history=None, web_root=WEB_ROOT):
                     self.authorised()
                     query = {key: values[0] for key, values in parse_qs(urlsplit(self.path).query).items()}
                     if route == 'api/library':
-                        return self.respond(json.dumps(library.listing()).encode(), 'application/json', head)
+                        return self.respond(json.dumps(library.listing() | {'initial': initial}).encode(), 'application/json', head)
                     if route == 'api/browse':
                         return self.respond(json.dumps(browse(query.get('directory'))).encode(), 'application/json', head)
                     if route == 'api/inventory':
@@ -74,8 +77,9 @@ def make_server(inputs=(), port=0, *, history=None, web_root=WEB_ROOT):
                     return
                 self.serve_file(path, head, artifact=True)
                 return
-            path = web_root / (route or 'index.html')
-            if path.parent != web_root or not path.is_file():
+            root = WEB_ROOT if route in SHARED_MODULES else web_root
+            path = root / (route or 'index.html')
+            if path.parent != root or not path.is_file():
                 self.send_error(404)
                 return
             self.serve_file(path, head)

@@ -37,12 +37,20 @@ export class Inspector {
       h('div', {class: 'path'}, item.path),
       h('div', {class: 'actions'},
         textButton('Open', () => app.activate(item.id, app.view?.orderedIds?.() || [item.id]), {class: 'button small primary'}),
-        h('a', {class: 'button small', href: mediaURL(item), download: item.name}, 'Save a copy')),
+        item.kind === 'folder' ? null : h('a', {class: 'button small', href: mediaURL(item), download: item.name}, 'Save a copy')),
       h('table', {class: 'props'}, h('tbody', {},
         h('tr', {}, h('td', {}, 'size'), h('td', {class: 'value'}, formatBytes(item.size)), h('td', {class: 'source'}, 'file')),
+        item.kind === 'folder' ? h('tr', {}, h('td', {}, 'files'), h('td', {class: 'value'}, String(item.files ?? '?')),
+          h('td', {class: 'source'}, 'file')) : null,
         item.sx ? h('tr', {}, h('td', {}, 'output'), h('td', {class: 'value'}, item.sx.ordinal + (item.sx.worker ? '.' + item.sx.worker : '')),
           h('td', {class: 'source'}, 'filename')) : null,
         rows)));
+    if (item.sets?.length > 1) {
+      this.root.append(h('h3', {}, `The result for ${item.sets.length} sets of sweep values`),
+        h('table', {class: 'props'}, h('tbody', {}, item.sets.map((set, index) => h('tr', {},
+          h('td', {}, String(index + 1)),
+          h('td', {class: 'value'}, Object.entries(set).map(([key, value]) => `${key} ${formatValue(value)}`).join(' · ')))))));
+    }
     if (item.spatial) {
       const s = item.spatial;
       const labels = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];

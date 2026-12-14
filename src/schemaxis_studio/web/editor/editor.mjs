@@ -1,0 +1,400 @@
+// Copyright (C) 2026 David L. F. Gaden
+// Schemaxis Studio JSON editor: textarea + highlight overlay, diagnostics and
+// the fill controls. See createJsonEditor().
+
+import {formatJson} from './json-format.mjs';
+import {debounce} from '../lib/dom.mjs';
+import {parse, documentValue} from './json-parse.mjs';
+import {pointerAt, rangeOfPointer, valueAt} from './json-pointer.mjs';
+import {matchBracket} from './editing.mjs';
+import {computeLineStarts, lineOfOffset} from './highlight.mjs';
+import {resolveDiagnostics, lineMarks, locationPointer} from './diagnostics.mjs';
+import {EditorView} from './view.mjs';
+import {attachInput} from './editor-input.mjs';
+import {DiagnosticSettler} from './settle-state.mjs';
+import {duplicateKeyDiagnostics} from './settle.mjs';
+import {createFillMode} from './fill.mjs';
+import {createSchemaPopup} from './schema-popup.mjs';
+
+const ANALYSIS_DELAY = 150;
+const LARGE_ANALYSIS_DELAY = 600;
+const LARGE_TEXT = 256 * 1024;
+
+/**
+ * Create a JSON editor inside `container`.
+ * Options: {value, readOnly, changeDelay = 150, indent = '  '}
+ */
+export function createJsonEditor(container, options = {}) {
+  const view = new EditorView(container);
+  const textarea = view.textarea;
+  const state = {
+    options: {changeDelay: 150, indent: '  ', ...options},
+    readOnly: false,
+    ast: null,
+    astText: null,
+    lineStarts: [0],
+    lastText: '',
+    diagnostics: [],
+    external: [],
+    applying: false,
+    frame: 0,
+  };
+  const changeListeners = new Set();
+  const diagnosticListeners = new Set();
+  const schemas = new Map();
+
+  const ensureAst = () => {
+    const text = textarea.value;
+    if (state.astText !== text) {
+      state.ast = parse(text);
+      state.astText = text;
+    }
+    return state.ast;
+  };
+
+  function documentVersion() {
+    const version = valueAt(ensureAst(), '/version');
+    return typeof version === 'string' ? version : null;
+  }
+
+  function schemaForVersion(version) {
+    if (version === null || !options.loadSchema) return Promise.resolve(null);
+    if (!schemas.has(version)) {
+      schemas.set(version, Promise.resolve().then(() => options.loadSchema(version)).catch((error) => {
+        schemas.delete(version);
+        throw error;
+      }));
+    }
+    return schemas.get(version);
+  }
+
+  function assistSchema() {
+    return schemaForVersion(documentVersion()).catch(() => null);
+  }
+
+  const requestRender = () => {
+    if (!state.frame) {
+      state.frame = requestAnimationFrame(() => {
+        state.frame = 0;
+        render();
+      });
+    }
+  };
+
+  function render() {
+    const decorations = [...core.fill.decorations()];
+    for (const diagnostic of state.diagnostics) {
+      decorations.push({from: diagnostic.from, to: diagnostic.to,
+        className: `sx-diag sx-diag-${diagnostic.severity}`});
+    }
+    const caret = textarea.selectionStart;
+    if (document.activeElement === textarea && caret === textarea.selectionEnd) {
+      const pair = matchBracket(textarea.value, caret, 100000);
+      if (pair) {
+        decorations.push({from: pair.open, to: pair.open + 1, className: 'sx-bracket'});
+        decorations.push({from: pair.close, to: pair.close + 1, className: 'sx-bracket'});
+      }
+    }
+    view.render({
+      text: textarea.value,
+      lineStarts: state.lineStarts,
+      decorations,
+      caretLine: lineOfOffset(state.lineStarts, caret),
+      marks: lineMarks(state.diagnostics, state.lineStarts),
+    });
+  }
+
+  const analyse = () => {
+    analyseSoon.cancel();
+    analyseLater.cancel();
+    const ast = ensureAst();
+    const syntax = resolveDiagnostics(ast, [...ast.diagnostics, ...duplicateKeyDiagnostics(ast)], 'syntax');
+    const external = resolveDiagnostics(ast, state.external, 'external');
+    settling.analyse(ast, [...syntax, ...external]);
+  };
+  const settling = new DiagnosticSettler({caret: () => textarea.selectionStart, publish: (diagnostics) => {
+    state.diagnostics = diagnostics;
+    diagnosticListeners.forEach((listener) => listener(diagnostics.slice()));
+    requestRender();
+  }});
+  const analyseSoon = debounce(analyse, ANALYSIS_DELAY);
+  const analyseLater = debounce(analyse, LARGE_ANALYSIS_DELAY);
+  const scheduleAnalysis = () => (textarea.value.length > LARGE_TEXT ? analyseLater() : analyseSoon());
+
+  let notifyChange = null;
+  const makeNotifier = () => {
+    const emit = () => {
+      const value = textarea.value;
+      changeListeners.forEach((listener) => listener(value));
+    };
+    notifyChange = state.options.changeDelay > 0 ? debounce(emit, state.options.changeDelay) : emit;
+  };
+  makeNotifier();
+
+  const ensureCaretVisible = () => {
+    const offset = textarea.selectionEnd;
+    const line = lineOfOffset(state.lineStarts, offset);
+    view.scrollIntoView(line, offset - state.lineStarts[line]);
+  };
+
+  const handleInput = () => {
+    const text = textarea.value;
+    state.external = [];
+    settling.changed();
+    state.lastText = text;
+    state.lineStarts = computeLineStarts(text);
+    core.fill.refresh();
+    scheduleAnalysis();
+    notifyChange();
+    requestRender();
+  };
+
+  /** Replace a range through the browser's editing commands so native undo/redo records it. */
+  const replaceText = (from, to, text) => {
+    if (from === to && text === '') {
+      return;
+    }
+    state.applying = true;
+    textarea.focus({preventScroll: true});
+    textarea.setSelectionRange(from, to);
+    let done = false;
+    try {
+      done = text === '' ? document.execCommand('delete') : document.execCommand('insertText', false, text);
+    } catch {
+      done = false;
+    }
+    if (!done) {
+      textarea.setRangeText(text, from, to, 'end');
+      textarea.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    state.applying = false;
+  };
+
+  const afterProgrammaticSelection = () => {
+    ensureCaretVisible();
+    requestRender();
+  };
+
+  const applyEdit = (edit) => {
+    replaceText(edit.from, edit.to, edit.text);
+    textarea.setSelectionRange(edit.selectFrom, edit.selectTo);
+    afterProgrammaticSelection();
+  };
+
+  const core = {
+    view, textarea, state, ensureAst, replaceText, applyEdit, requestRender, afterProgrammaticSelection,
+    anchorAt: (offset) => view.coordsAt(state.lineStarts, offset),
+  };
+  core.fill = createFillMode(core);
+  core.assist = options.loadSchema ? createSchemaPopup(core, assistSchema) : null;
+  const detachInput = attachInput(core);
+
+  const listeners = [
+    [textarea, 'input', handleInput],
+    [textarea, 'scroll', requestRender],
+    [textarea, 'blur', () => {
+      analyse();
+      settling.refresh({blurred: true});
+      requestRender();
+    }],
+    [textarea, 'focus', () => settling.refresh({blurred: false})],
+    [view.gutter, 'wheel', (event) => {
+      textarea.scrollTop += event.deltaY;
+      event.preventDefault();
+    }, {passive: false}],
+    [document, 'selectionchange', () => {
+      if (document.activeElement === textarea) {
+        settling.refresh();
+        requestRender();
+      }
+    }],
+  ];
+  for (const [target, type, handler, flags] of listeners) {
+    target.addEventListener(type, handler, flags);
+  }
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(requestRender) : null;
+  resizeObserver?.observe(view.root);
+  document.fonts?.ready.then(() => {
+    view.measure();
+    requestRender();
+  });
+
+  const api = {
+    element: view.root,
+    textarea,
+
+    undo() { if (state.readOnly) return false; textarea.focus(); return document.execCommand('undo'); },
+    redo() { if (state.readOnly) return false; textarea.focus(); return document.execCommand('redo'); },
+    getValue: () => textarea.value,
+    documentVersion,
+    schemaForVersion,
+    getDocument: () => {
+      const ast = ensureAst();
+      if (ast.diagnostics.length) throw Error('Repair source syntax before structured editing');
+      return structuredClone(documentValue(ast));
+    },
+
+    /** Replace the text. {preserveUndo: true} records it as an undoable edit. */
+    setValue(text, {preserveUndo = false} = {}) {
+      const value = String(text ?? '');
+      if (preserveUndo && !state.readOnly) {
+        replaceText(0, textarea.value.length, value);
+      } else {
+        textarea.value = value;
+        state.lastText = value;
+        state.diagnostics = [];
+        handleInput();
+      }
+      analyse();
+      if (!preserveUndo) settling.refresh({explicit: true});
+    },
+
+    /** Apply one source edit to the revision in which it was prepared. */
+    applySourceEdit(revision, edit) {
+      if (revision !== settling.version || state.readOnly) return false;
+      applyEdit(edit);
+      return true;
+    },
+
+    onChange(listener) {
+      changeListeners.add(listener);
+      return () => changeListeners.delete(listener);
+    },
+
+    onDiagnostics(listener) {
+      diagnosticListeners.add(listener);
+      return () => diagnosticListeners.delete(listener);
+    },
+
+    focus: () => textarea.focus(),
+
+    revealOffset(from, to = from) {
+      const length = textarea.value.length;
+      const start = Math.max(0, Math.min(from, length));
+      const end = Math.max(start, Math.min(to, length));
+      textarea.focus({preventScroll: true});
+      textarea.setSelectionRange(start, end);
+      const line = lineOfOffset(state.lineStarts, start);
+      view.scrollIntoView(line, start - state.lineStarts[line], true);
+      requestRender();
+      return true;
+    },
+
+    revealPointer(pointer) {
+      const ast = ensureAst();
+      const range = rangeOfPointer(ast, api.pointerForLocation(pointer));
+      return range ? api.revealOffset(range.from, range.to) : false;
+    },
+
+    /** Resolve a host problem location against the current source document. */
+    pointerForLocation(location) {
+      return locationPointer(location, documentValue(ensureAst()));
+    },
+
+    getCursor() {
+      const offset = textarea.selectionStart;
+      const line = lineOfOffset(state.lineStarts, offset);
+      const caret = pointerAt(ensureAst(), offset);
+      return {
+        offset,
+        line: line + 1,
+        column: offset - state.lineStarts[line] + 1,
+        selectionStart: textarea.selectionStart,
+        selectionEnd: textarea.selectionEnd,
+        pointer: caret.pointer ?? caret.parentPointer ?? '',
+        position: caret.position,
+      };
+    },
+
+    setReadOnly(readOnly) {
+      state.readOnly = Boolean(readOnly);
+      textarea.readOnly = state.readOnly;
+      view.root.classList.toggle('sx-ed-readonly', state.readOnly);
+    },
+
+    /** External diagnostics, e.g. server faults: [{pointer? | from, to, message, severity}]. */
+    setDiagnostics(diagnostics, {version = settling.version, explicit = true} = {}) {
+      if (version !== settling.version) return false;
+      state.external = Array.isArray(diagnostics) ? diagnostics.slice() : [];
+      analyse();
+      settling.refresh({explicit});
+      return true;
+    },
+
+    getTextVersion: () => settling.version,
+    /** One undoable document edit. */
+    replaceDocument(value) {
+      if (state.readOnly) throw Error('This editor is read-only.');
+      const ast = ensureAst();
+      const source = textarea.value;
+      const text = source.slice(0, ast.root?.from ?? 0) + JSON.stringify(value, null, state.options.indent)
+          + source.slice(ast.root?.to ?? source.length);
+      // Keep unchanged document endings outside the native editing command.
+      // Selecting the terminal newline breaks Chromium's Redo range.
+      let to = source.length, end = text.length;
+      while (to > 0 && end > 0 && source[to - 1] === text[end - 1]) {
+        to--; end--;
+      }
+      replaceText(0, to, text.slice(0, end));
+    },
+    flushDiagnostics() {
+      analyse();
+      return settling.refresh({explicit: true});
+    },
+
+    getDiagnostics: () => state.diagnostics.slice(),
+
+    setSchemaAssistActive: (active) => core.assist?.setActive(active),
+    startFill: (request) => core.fill.start(request),
+    stopFill: () => core.fill.stop(),
+    fillMarkers: () => core.fill.markers(),
+
+    /** Pretty-print when the text is valid JSON (undoable). Returns false otherwise. */
+    format(options = {}) {
+      const ast = ensureAst();
+      if (!ast.root || ast.diagnostics.length || state.readOnly) {
+        return false;
+      }
+      const formatted = formatJson(documentValue(ast), {...options, indent: state.options.indent});
+      if (formatted === textarea.value) {
+        return true;
+      }
+      const caret = pointerAt(ast, textarea.selectionStart);
+      replaceText(0, textarea.value.length, formatted);
+      const pointer = caret.pointer ?? caret.parentPointer;
+      const range = pointer ? rangeOfPointer(ensureAst(), pointer) : null;
+      api.revealOffset(range ? range.from : 0);
+      return true;
+    },
+
+    destroy() {
+      settling.destroy();
+      analyseSoon.cancel();
+      analyseLater.cancel();
+      notifyChange.cancel?.();
+      cancelAnimationFrame(state.frame);
+      core.fill.destroy();
+      core.assist?.destroy();
+      detachInput();
+      resizeObserver?.disconnect();
+      for (const [target, type, handler, flags] of listeners) {
+        target.removeEventListener(type, handler, flags);
+      }
+      view.root.remove();
+      changeListeners.clear();
+      diagnosticListeners.clear();
+    },
+  };
+
+  if (options.readOnly) {
+    api.setReadOnly(true);
+  }
+  textarea.value = String(options.value ?? '');
+  state.lastText = textarea.value;
+  state.lineStarts = computeLineStarts(textarea.value);
+  core.fill.refresh();
+  view.measure();
+  analyse();
+  render();
+  return api;
+}

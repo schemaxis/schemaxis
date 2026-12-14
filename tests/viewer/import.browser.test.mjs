@@ -6,7 +6,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {launch} from '../../src/schemaxis/studio_ui/tests/fixtures/editor/cdp.mjs';
+import {launch} from '../browser/cdp.mjs';
 const root=fileURLToPath(new URL('../../src/schemaxis_viewer/web/',import.meta.url));
 const repository=fileURLToPath(new URL('../../',import.meta.url));
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF+kAAAAASUVORK5CYII=','base64');

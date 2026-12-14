@@ -1,0 +1,342 @@
+/* Copyright (C) 2026 David L. F. Gaden. */
+/* Studio on the core: the editor window, its parameters, the run mark and the viewer pane. */
+.studio-editor-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.studio-editor-window > .wb-content {
+  flex: 1;
+  min-height: 0;
+}
+
+.studio-editor-host > .sx-editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.schema-pane-controls {
+  display: flex;
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.schema-pane-controls .button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.schema-pane-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.schema-pane-body > * {
+  grid-area: 1 / 1;
+}
+
+.schema-pane-body > .studio-editor-host[inert] {
+  visibility: hidden;
+}
+
+.schema-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  overflow: auto;
+  padding: var(--sp-2);
+}
+
+.schema-pane > p,
+.schema-pane-json {
+  margin: 0;
+}
+
+.schema-pane-json {
+  overflow: auto;
+}
+
+.layout-buttons {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: var(--sp-2);
+}
+
+.layout-buttons .button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.studio-viewer-dock > .results-frame {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.tab .run-mark {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: run-mark 1.2s ease-in-out infinite;
+}
+
+@keyframes run-mark {
+  50% { opacity: 0.35; }
+}
+
+.parameters-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  max-height: 40%;
+  overflow: auto;
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.parameters-form[hidden] {
+  display: none;
+}
+
+.parameters-head,
+.parameters-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.parameters-fields {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.parameters-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 200px) minmax(0, 1fr) minmax(0, 200px);
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.parameters-name small {
+  margin-left: var(--sp-2);
+  color: var(--text-3);
+}
+
+.parameters-default {
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parameters-problem {
+  grid-column: 1 / -1;
+  color: var(--error);
+}
+
+.studio-editor-window .window-header .actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.operation-search-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.operation-search-status:empty {
+  display: none;
+}
+
+.operation-results {
+  max-height: 48vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+}
+
+.operation-result {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  padding: var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.operation-result:focus-visible {
+  outline-offset: -2px;
+}
+
+.operation-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
+
+.operation-help {
+  display: flex;
+  flex-direction: column;
+  max-height: 36%;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.operation-help-body {
+  padding: 0 var(--sp-3) var(--sp-2);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.operation-help-body p {
+  margin: var(--sp-1) 0;
+}
+
+.operation-help-body dl {
+  margin: var(--sp-1) 0;
+}
+
+.operation-help-body dl:empty {
+  display: none;
+}
+
+.operation-help-body dd ul {
+  margin: 0;
+  padding-inline-start: 1.2em;
+}
+
+.operation-option {
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--border);
+}
+
+.operation-form {
+  display: flex;
+  flex-direction: column;
+  max-height: 49%;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.wb-panels:has(> .operation-form:not([hidden])) .operation-help {
+  max-height: 23%;
+}
+
+.operation-form-body {
+  overflow: auto;
+  padding: 0 var(--sp-3) var(--sp-2);
+  overflow-wrap: anywhere;
+}
+
+.operation-form-status:not(:empty) {
+  padding: var(--sp-1) var(--sp-3);
+}
+
+.operation-form fieldset {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  margin: var(--sp-2) 0;
+}
+
+.operation-form details,
+.operation-field {
+  margin: var(--sp-2) 0;
+}
+
+.operation-controls,
+.operation-components {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.operation-form [hidden] {
+  display: none;
+}
+
+.operation-controls .input {
+  flex: 1;
+  min-width: 6rem;
+}
+
+.operation-field-problem:not(:empty) {
+  color: var(--error);
+}
+
+.live-bounds {
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  max-height: 42vh;
+  overflow: auto;
+  flex: 0 0 auto;
+}
+
+.wb-content[data-input-layout='stacked'] .live-bounds {
+  max-height: min(42vh, 50%);
+}
+
+.live-bounds-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.live-bounds-controls label {
+  display: grid;
+  gap: 4px;
+}
+
+.live-bounds-controls input {
+  width: 10em;
+}
+
+.live-bounds p:empty {
+  display: none;
+}
+
+.live-bounds-values {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin-bottom: 0;
+}
+
+.live-bounds-values dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-stored-output {
+  overflow-wrap: anywhere;
+}
+
+.live-stored-output p,
+.live-stored-output ul {
+  margin-block: 6px;
+}
+
+.live-stored-output ul {
+  padding-inline-start: 1.25em;
+}

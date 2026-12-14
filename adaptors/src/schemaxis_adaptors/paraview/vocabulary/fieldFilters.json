@@ -1,0 +1,382 @@
+{
+ "calculator": {
+  "native": "Calculator",
+  "meaning": "Calculate a field from an expression of coordinates and existing fields.",
+  "search": [
+   "calculate field",
+   "expression",
+   "formula",
+   "derived variable",
+   "Calculator"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "expression": {
+    "type": "text",
+    "sets": "Function",
+    "meaning": "The expression to calculate.",
+    "required": true
+   },
+   "result": {
+    "type": "text",
+    "sets": "ResultArrayName",
+    "meaning": "The name of the resulting field.",
+    "required": true
+   },
+   "association": {
+    "type": "choice",
+    "sets": "AttributeType",
+    "meaning": "Whether the expression uses point or cell fields.",
+    "choices": [
+     "Point Data",
+     "Cell Data"
+    ]
+   }
+  }
+ },
+ "contour": {
+  "native": "Contour",
+  "meaning": "Make surfaces where a scalar field equals the requested values.",
+  "search": [
+   "isosurface",
+   "iso value",
+   "equal scalar",
+   "level surface",
+   "Contour"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "field": {
+    "type": "field",
+    "sets": "ContourBy",
+    "meaning": "The association and name of the scalar field.",
+    "required": true
+   },
+   "values": {
+    "type": "numbers",
+    "sets": "Isosurfaces",
+    "meaning": "The scalar values whose surfaces are extracted.",
+    "required": true
+   },
+   "normals": {
+    "type": "boolean",
+    "sets": "ComputeNormals",
+    "meaning": "Calculate surface normals."
+   },
+   "gradients": {
+    "type": "boolean",
+    "sets": "ComputeGradients",
+    "meaning": "Calculate field gradients on the surfaces."
+   },
+   "scalars": {
+    "type": "boolean",
+    "sets": "ComputeScalars",
+    "meaning": "Keep the scalar field on the surfaces."
+   }
+  }
+ },
+ "cellToPoint": {
+  "native": "CellDatatoPointData",
+  "meaning": "Average cell fields onto the neighbouring points.",
+  "search": [
+   "convert cell fields",
+   "average onto points",
+   "interpolate",
+   "Cell Data to Point Data"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "passCellData": {
+    "type": "boolean",
+    "sets": "PassCellData",
+    "meaning": "Keep the original cell fields as well as the converted point fields."
+   },
+   "allArrays": {
+    "type": "boolean",
+    "sets": "ProcessAllArrays",
+    "meaning": "Convert every array rather than only the named arrays."
+   },
+   "arrays": {
+    "type": "names",
+    "sets": "CellDataArraytoprocess",
+    "meaning": "The arrays to convert when allArrays is false."
+   }
+  }
+ },
+ "pointToCell": {
+  "native": "PointDatatoCellData",
+  "meaning": "Average point fields onto each cell.",
+  "search": [
+   "convert point fields",
+   "average onto cells",
+   "interpolate",
+   "Point Data to Cell Data"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "passPointData": {
+    "type": "boolean",
+    "sets": "PassPointData",
+    "meaning": "Keep the original point fields as well as the converted cell fields."
+   },
+   "allArrays": {
+    "type": "boolean",
+    "sets": "ProcessAllArrays",
+    "meaning": "Convert every array rather than only the named arrays."
+   },
+   "arrays": {
+    "type": "names",
+    "sets": "PointDataArraytoprocess",
+    "meaning": "The arrays to convert when allArrays is false."
+   }
+  }
+ },
+ "threshold": {
+  "native": "Threshold",
+  "meaning": "Keep cells whose selected scalar lies within the requested bounds.",
+  "search": [
+   "scalar selection",
+   "keep cells",
+   "range",
+   "Threshold"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "field": {
+    "type": "field",
+    "sets": "Scalars",
+    "meaning": "The association and name of the scalar field.",
+    "required": true
+   },
+   "lower": {
+    "type": "number",
+    "sets": "LowerThreshold",
+    "meaning": "The lower threshold bound.",
+    "required": true
+   },
+   "upper": {
+    "type": "number",
+    "sets": "UpperThreshold",
+    "meaning": "The upper threshold bound.",
+    "required": true
+   }
+  }
+ },
+ "probeLine": {
+  "native": "PlotOverLine",
+  "meaning": "Sample the input fields along a straight line.",
+  "search": [
+   "sample along line",
+   "profile",
+   "line probe",
+   "Plot Over Line"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "start": {
+    "type": "vector",
+    "sets": "Point1",
+    "meaning": "The beginning of the sampling line."
+   },
+   "end": {
+    "type": "vector",
+    "sets": "Point2",
+    "meaning": "The end of the sampling line."
+   },
+   "resolution": {
+    "type": "integer",
+    "sets": "Resolution",
+    "meaning": "The number of intervals sampled along the line."
+   }
+  }
+ },
+ "warpVector": {
+  "native": "WarpByVector",
+  "meaning": "Move points in the direction and magnitude of a vector field.",
+  "search": [
+   "vector displacement",
+   "deform mesh",
+   "move points",
+   "Warp By Vector"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "vectors": {
+    "type": "field",
+    "sets": "Vectors",
+    "meaning": "The association and name of the displacement vector field.",
+    "required": true
+   },
+   "scale": {
+    "type": "number",
+    "sets": "ScaleFactor",
+    "meaning": "The multiplier applied to displacements."
+   }
+  }
+ },
+ "warpScalar": {
+  "native": "WarpByScalar",
+  "meaning": "Move points by a scalar field along a normal.",
+  "search": [
+   "scalar displacement",
+   "deform surface",
+   "normal displacement",
+   "Warp By Scalar"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "field": {
+    "type": "field",
+    "sets": "Scalars",
+    "meaning": "The association and name of the scalar field.",
+    "required": true
+   },
+   "scale": {
+    "type": "number",
+    "sets": "ScaleFactor",
+    "meaning": "The multiplier applied to displacements."
+   },
+   "normal": {
+    "type": "vector",
+    "sets": "Normal",
+    "meaning": "The displacement direction when useNormal is true."
+   },
+   "useNormal": {
+    "type": "boolean",
+    "sets": "UseNormal",
+    "meaning": "Use the specified normal rather than the input normals."
+   }
+  }
+ },
+ "gradient": {
+  "native": "Gradient",
+  "meaning": "Calculate spatial derivatives of a scalar or vector field.",
+  "search": [
+   "spatial derivative",
+   "slope",
+   "divergence",
+   "vorticity",
+   "Q criterion",
+   "Gradient"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "field": {
+    "type": "field",
+    "sets": "ScalarArray",
+    "meaning": "The association and name of the scalar or vector field.",
+    "required": true
+   },
+   "result": {
+    "type": "text",
+    "sets": "ResultArrayName",
+    "meaning": "The name of the resulting field."
+   },
+   "gradient": {
+    "type": "boolean",
+    "sets": "ComputeGradient",
+    "meaning": "Calculate the gradient tensor or vector."
+   },
+   "divergence": {
+    "type": "boolean",
+    "sets": "ComputeDivergence",
+    "meaning": "Calculate vector divergence."
+   },
+   "vorticity": {
+    "type": "boolean",
+    "sets": "ComputeVorticity",
+    "meaning": "Calculate vector vorticity."
+   },
+   "qCriterion": {
+    "type": "boolean",
+    "sets": "ComputeQCriterion",
+    "meaning": "Calculate the Q criterion of a vector field."
+   }
+  }
+ },
+ "temporalStatistics": {
+  "native": "TemporalStatistics",
+  "meaning": "Calculate field statistics over every available input time.",
+  "search": [
+   "time average",
+   "minimum",
+   "maximum",
+   "standard deviation",
+   "Temporal Statistics"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "average": {
+    "type": "boolean",
+    "sets": "ComputeAverage",
+    "meaning": "Calculate the temporal average."
+   },
+   "minimum": {
+    "type": "boolean",
+    "sets": "ComputeMinimum",
+    "meaning": "Calculate the temporal minimum."
+   },
+   "maximum": {
+    "type": "boolean",
+    "sets": "ComputeMaximum",
+    "meaning": "Calculate the temporal maximum."
+   },
+   "standardDeviation": {
+    "type": "boolean",
+    "sets": "ComputeStandardDeviation",
+    "meaning": "Calculate the temporal standard deviation."
+   }
+  },
+  "allTimes": true
+ },
+ "passArrays": {
+  "native": "PassArrays",
+  "meaning": "Keep the selected point, cell and field arrays.",
+  "search": [
+   "select fields",
+   "keep arrays",
+   "remove unwanted fields",
+   "Pass Arrays"
+  ],
+  "inputs": {
+   "input": "Input"
+  },
+  "options": {
+   "pointArrays": {
+    "type": "names",
+    "sets": "PointDataArrays",
+    "meaning": "The point fields to keep."
+   },
+   "cellArrays": {
+    "type": "names",
+    "sets": "CellDataArrays",
+    "meaning": "The cell fields to keep."
+   },
+   "fieldArrays": {
+    "type": "names",
+    "sets": "FieldDataArrays",
+    "meaning": "The field arrays to keep."
+   }
+  }
+ }
+}

@@ -1,0 +1,30 @@
+{
+ "readUnstructuredGrid": {
+  "native": "XMLUnstructuredGridReader",
+  "meaning": "Read an unstructured mesh, with its fields, from a VTK XML file (.vtu).",
+  "search": ["vtu", "mesh", "unstructured grid", "VTK", "XML Unstructured Grid Reader"],
+  "options": {
+   "files": {"type": "files", "sets": "FileName", "required": true,
+             "accepts": {"meaning": "mesh", "encoding": "vtu"},
+             "meaning": "The file to read, as a list of one. It may be the output of an earlier stage."}
+  }
+ },
+ "readOpenFOAM": {
+  "native": "OpenFOAMReader",
+  "layout": "openfoam",
+  "meaning": "Read an OpenFOAM case, reconstructed or decomposed: its mesh, and its fields at the document's time.",
+  "search": ["OpenFOAM", "foam", "CFD case", "decomposed", "processor", "OpenFOAMReader"],
+  "options": {
+   "file": {"type": "file", "sets": "FileName", "required": true,
+            "meaning": "The case's marker: an empty file in the case folder whose name ends in .foam."},
+   "caseType": {"type": "choice", "sets": "CaseType", "choices": ["Decomposed Case", "Reconstructed Case"],
+                "meaning": "Read the processor folders or the reconstructed mesh. Omit it to detect the case layout."},
+   "skipZero": {"type": "boolean", "sets": "SkipZeroTime",
+                "meaning": "Leave the initial time directory out of the reader's time list."},
+   "cellArrays": {"type": "names", "sets": "CellArrays",
+                  "meaning": "The cell fields to read, such as U and p. Without it, every field."},
+   "regions": {"type": "names", "sets": "MeshRegions",
+               "meaning": "The parts of the mesh to read, such as internalMesh or a patch. Without it, the internal mesh."}
+  }
+ }
+}
