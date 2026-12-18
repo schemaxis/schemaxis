@@ -3,6 +3,7 @@
 import {h} from '../../lib/dom.mjs';
 import {escapePointer} from './model.mjs';
 import {openDialog} from '../../shell/dialog.mjs';
+import {owningItem} from './scene-items.mjs';
 import {duplicateNode, removeNode} from './pipeline-edit.mjs';
 
 export function comprehensionEntries(documentValue) {
@@ -33,7 +34,8 @@ export function comprehensionEntries(documentValue) {
   return entries;
 }
 
-export function createComprehension(editor, onReveal = (pointer) => editor.revealPointer(pointer), onEditForm = null) {
+export function createComprehension(editor, onReveal = (pointer) => editor.revealPointer(pointer), onEditForm = null,
+  {title = 'Pipeline', entriesFor = comprehensionEntries, change = null} = {}) {
   let selected = '';
   let busy = false;
   let canEdit = true;
@@ -46,11 +48,13 @@ export function createComprehension(editor, onReveal = (pointer) => editor.revea
   const remove = h('button', {class: 'button small', type: 'button', disabled: true, onClick: () => edit(true)}, 'Delete');
   const actions = h('div', {class: 'operation-file-tools wb-node-actions', hidden: true}, settings, duplicate, remove);
   async function edit(deleting) {
+    if (busy || !canChange) return;
     const before = editor.getValue();
     let result;
-    try { result = (deleting ? removeNode : duplicateNode)(editor.getDocument(), selected); }
+    try { result = change ? change(editor.getDocument(), selected, deleting)
+      : (deleting ? removeNode : duplicateNode)(editor.getDocument(), selected); }
     catch (error) { state.textContent = error.message; return; }
-    if (deleting && (result.names.length > 1 || result.publicationsChanged)) {
+    if (deleting && (result.names?.length > 1 || result.publicationsChanged)) {
       const accepted = await openDialog({title: 'Delete pipeline objects?', content: h('div', {},
         h('p', {}, `Remove ${result.names.join(', ')}?${result.names.length > 1 ? ' Dependent objects need this input and will be removed too.' : ''}`),
         result.publicationsChanged ? h('p', {}, 'Scene and output references to these objects will also be removed.') : null,
@@ -58,17 +62,19 @@ export function createComprehension(editor, onReveal = (pointer) => editor.revea
         actions: [{label: 'Cancel', run: () => null}, {label: 'Delete', danger: true, run: () => true}]});
       if (!accepted) return;
     }
-    if (editor.getValue() !== before) { state.textContent = 'The pipeline changed. Select the object again.'; return; }
+    if (!canChange || editor.getValue() !== before) { state.textContent = 'The input or editing mode changed. Select the item again.'; return; }
     editor.insertAtPointer(result.base, result.value);
     selected = result.pointer; update(); onReveal(selected);
   }
+  let canChange = true;
+  let currentEntries = [];
   const element = h('details', {class: 'wb-comprehension', open: true},
-    h('summary', {}, 'Pipeline'),
-    h('p', {class: 'wb-help'}, 'Follows your cursor. Click a node to highlight its source and expand its overview; click again to deselect.'
+    h('summary', {}, title),
+    h('p', {class: 'wb-help'}, 'Follows your cursor. Click an item to highlight its source and expand its overview.'
       + (onEditForm ? ' Use Edit to open its settings.' : '')),
-    h('details', {}, h('summary', {}, 'How to read the pipeline'),
+    !change ? h('details', {}, h('summary', {}, 'How to read the pipeline'),
     h('p', {class: 'wb-help'}, 'Operations and their data connections. Each node creates a named result. Click a node to highlight its whole source and read its guide. Numbers are array indices, starting at 0.'),
-    h('p', {class: 'wb-help'}, '$observe reads a result measurement; path selects its nested value. $document reads a value from this document. $value evaluates a declared function with args.')), state,
+    h('p', {class: 'wb-help'}, '$observe reads a result measurement; path selects its nested value. $document reads a value from this document. $value evaluates a declared function with args.')) : null, state,
     list);
   function paintSelection() {
     const current = rows.get(selected);
@@ -78,17 +84,19 @@ export function createComprehension(editor, onReveal = (pointer) => editor.revea
       row.button.setAttribute('aria-current', String(active));
       row.button.setAttribute('aria-expanded', String(active));
     }
-    actions.hidden = !current;
+    actions.hidden = !current || !canChange;
     if (current && actions.parentElement !== current.header) current.header.append(actions);
     settings.disabled = busy || !canEdit || !current;
-    duplicate.disabled = remove.disabled = busy || !current;
+    duplicate.disabled = busy || !canChange || !current || current.item.canDuplicate === false;
+    remove.disabled = busy || !canChange || !current || current.item.canDelete === false;
   }
   function update() {
     let value;
     try { value = editor.getDocument(); }
     catch { state.textContent = 'Incomplete source — showing the last readable reference.'; return; }
-    const entries = comprehensionEntries(value);
-    state.textContent = entries.length ? `${entries.length} nodes · current draft` : 'No nodes in this document yet.';
+    const entries = currentEntries = entriesFor(value);
+    state.textContent = change ? (entries.length ? '' : 'No scenes in this input.')
+      : entries.length ? `${entries.length} nodes · current draft` : 'No nodes in this document yet.';
     const pointers = new Set(entries.map(item => item.pointer));
     for (const [pointer, row] of rows) if (!pointers.has(pointer)) { row.card.remove(); rows.delete(pointer); }
     // Keep title buttons alive across selection changes to retain focus and scroll position.
@@ -111,6 +119,7 @@ export function createComprehension(editor, onReveal = (pointer) => editor.revea
         const card = h('section', {class: 'wb-overview-node'}, header);
         row = {card, header, button, title, detail}; rows.set(item.pointer, row);
       }
+      row.item = item;
       row.title.textContent = item.label;
       row.detail.textContent = item.detail || 'No inputs or scalar options declared.';
       if (list.children[index] !== row.card) list.insertBefore(row.card, list.children[index] || null);
@@ -125,9 +134,10 @@ export function createComprehension(editor, onReveal = (pointer) => editor.revea
   update();
   const api = {element, dispose() { unsubscribe(); document.removeEventListener('selectionchange', track);
     editor.textarea.removeEventListener('keyup', track); editor.textarea.removeEventListener('click', track); }, refresh: update,
-    setAvailability(options) { busy = Boolean(options.busy); canEdit = options.canEdit; paintSelection(); },
+    setAvailability(options) { busy = Boolean(options.busy); canEdit = options.canEdit;
+      canChange = options.canChange !== false; paintSelection(); },
     select(pointer) {
-    selected = pointer.match(/^(.*\/nodes\/\d+)(?:\/|$)/)?.[1] || pointer;
+    selected = owningItem(pointer, currentEntries)?.pointer || '';
     paintSelection();
   }};
   return api;

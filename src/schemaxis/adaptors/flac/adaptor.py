@@ -34,7 +34,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import execution_deadline, remaining_timeout
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.flac/1'
 OPERATIONS = ('encodeLossless', 'decodePCM16')
@@ -525,7 +527,7 @@ def runtime(executable=None):
     return {'flac': value}
 
 
-def launcher(stage, names, command, limit):
+def launcher(stage, names, command, limit, *, library_aware=False):
     """Fixed trusted launcher: resource caps, bounded input binding, minimal environment, then exec."""
     return ('import hashlib,json,os,stat,resource\nfrom pathlib import Path\n'
             'resource.setrlimit(resource.RLIMIT_AS,(2147483648,2147483648))\n'
@@ -540,7 +542,8 @@ def launcher(stage, names, command, limit):
             + '        data=stream.read(%d)\n' % (MAX_FLAC_BYTES + 1)
             + '    bindings[name]=hashlib.sha256(data).hexdigest()\n'
             + 'Path(%r).write_text(json.dumps(bindings,sort_keys=True))\n' % (stage + '-inputs.json')
-            + 'os.execve(command[0],command,{"LANG":"C","LC_ALL":"C"})\n')
+            + 'os.execve(command[0],command,' + isolated_environment_source('{"LANG":"C","LC_ALL":"C"}', library_aware=library_aware)
+            + ')\n')
 
 
 def decode_command(flac, source, output):
@@ -566,9 +569,9 @@ def launch(directory, stage, command, names, limit):
     """One native stage through the shared cancellable runner; every launch consults the cumulative budget."""
     directory = Path(directory)
     path = directory / (stage + '-launcher.py')
-    path.write_text(launcher(stage, names, command, limit), encoding='utf-8')
+    write_isolated_launcher(path, launcher, stage, names, command, limit, encoding='utf-8')
     try:
-        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8', 'PYTHONUTF8': '1'})
+        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8', 'PYTHONUTF8': '1'}, isolated=True)
     except SchemaxisError as error:
         if error.fault.code != 'RUNNER_FAILED':
             raise
@@ -884,7 +887,7 @@ def verify_semantic(directory, paths, require_result=True):
                         or native[0] != interpreter or Path(native[1]).name != stage + '-launcher.py'
                         or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0):
                     fail('VERIFICATION_FAILED', 'native command or completion record differs', stage)
-                if bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode() != launcher(stage, names, command, limit):
+                if not matches_isolated_launcher(bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode(), launcher, stage, names, command, limit):
                     fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
                 if not same_json(read_json(directory, stage + '-inputs.json'), {name: digest(directory, name, held=held) for name in names}):
                     fail('VERIFICATION_FAILED', 'native input binding differs', stage)

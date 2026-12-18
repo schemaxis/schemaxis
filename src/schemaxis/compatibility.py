@@ -180,15 +180,20 @@ def select(profiles, identity, *, provider, route, mode='serial', probed=None, d
         fail('AMBIGUOUS_COMPATIBILITY_PROFILE', 'more than one profile matches', route=route, version=version,
              profiles=[p['id'] for p in matches])
     if not matches:
+        if declared is not None and mode not in declared:
+            return outcome('unqualified', 'this adaptor does not declare the requested execution mode', capability='undeclared')
         return outcome('unqualified', 'no profile declares ' + version + ' for route ' + str(route))
     profile = matches[0]
     if profile['status'] == 'unsupported':
         return outcome('unsupported', profile['reason'], profile, 'unsupported')
     capability = ('observed' if mode in profile['modes'] else
                   'undeclared' if declared is not None and mode not in declared else 'unqualified')
-    return outcome('observed', 'the supplied hypothetical candidate release is named by an observed baseline '
-                   'profile; no runtime was started or observed' if supplied else
-                   'the runtime reported a release named by an observed baseline profile', profile, capability)
+    reason = ('the supplied hypothetical candidate release is named by an observed baseline '
+              'profile; no runtime was started or observed' if supplied else
+              'the runtime reported a release named by an observed baseline profile')
+    if capability != 'observed':
+        reason += '. This profile has no evidence for ' + mode + ' execution'
+    return outcome('observed', reason, profile, capability)
 
 
 def load(provider):

@@ -256,7 +256,7 @@ class Listing(unittest.TestCase):
                          ('box', {'min': [0, -1, 0], 'max': [4.5, 1, 1.4]}, 'constant'))
         self.assertEqual((records['seen']['phase'], records['seen']['dependsOn']['entries'][0]),
                          ('observed', entry('car')))
-        self.assertNotIn('deep', records)
+        self.assertEqual((records['deep']['type'], records['deep']['value']), ('vector', [0, -0.9, 0.2]))
         workflow = {'version': 'schemaxis.workflow/1', 'settings': {'gap': 7}, 'operations': [
             {'id': 'one', 'document': {'version': 'schemaxis/1', 'definitions': {
                 'gap': {'$document': '/settings/gap', 'scope': 'workflow'}}}}]}
@@ -273,6 +273,54 @@ class Listing(unittest.TestCase):
 
 
 class Evaluation(unittest.TestCase):
+    def test_component_expressions_in_entries_keep_their_spatial_type(self):
+        draft = car()
+        draft['definitions'].update(
+            point=[expression('car.min.x'), 2, 3],
+            cropped={'min': expression('car.min'), 'max': [expression('car.max.x'), 0.5, 1]},
+        )
+        request = {'input': draft}
+        listed = spatial_list(request)
+        records = by_key(listed['entries'])
+        self.assertEqual(records['point']['type'], 'vector')
+        self.assertEqual(records['cropped']['type'], 'box')
+        result = spatial_eval({**request, 'observations': loaded(listed['inputDigest']),
+                               'expression': 'point.x + cropped.max.x'})
+        self.assertEqual(result['records'][0]['value'], 4.5)
+
+    def test_synchronised_points_follow_referenced_coordinates_at_each_visit(self):
+        draft = car()
+        draft['definitions'].update(
+            left=[expression('car.min.x'), expression('car.min.y'), expression('car.min.z')],
+            right=[{'$document': '../left/0'}, expression('car.max.y'), {'$document': '../left/2'}],
+            upper=[{'$document': '/definitions/right/0'}, {'$document': '/definitions/right/1'}, expression('car.max.z')],
+            low=expression("sweep(left, right, 3, 'frontLine')"),
+            high=expression("sweep(vector(left.x, left.y, car.max.z), (upper), 3, 'frontLine')"),
+        )
+        draft['nodes'].append({'id': 'line', 'filter': 'line', 'options': {
+            'start': {'$document': '/definitions/low'}, 'end': {'$document': '/definitions/high'}}})
+        listed = spatial_list({'input': draft, 'includeTypedEntries': True})
+        records = by_key(listed['entries'])
+        self.assertEqual(listed['syncGroups'], ['frontLine'])
+        self.assertEqual(records['high']['linearSweep']['end'], '(upper)')
+        for name in ('right', 'upper', 'low', 'high'):
+            self.assertEqual((records[name]['type'], records[name]['phase']), ('vector', 'observed'))
+        for i, y in enumerate((-1, 0, 1)):
+            state = {'timeIndex': 0, 'indices': {'sync:frontLine': i}}
+            result = spatial_eval({'input': draft, 'state': state, 'entries': [entry('low'), entry('high')],
+                                   'observations': loaded(listed['inputDigest'], state)})
+            self.assertEqual([r['value'] for r in result['records']], [[0, y, 0], [0, y, 1.4]])
+
+    def test_invalid_declared_sweep_preview_returns_a_structured_fault(self):
+        draft = car()
+        draft['sweeps'].append({'name': 'front', 'series': {
+            'start': expression('car.min'), 'end': expression('car.max'), 'count': 3,
+        }})
+        draft['definitions']['legacy'] = {'$sweep': 'front'}
+        result = spatial_eval({'input': draft, 'entries': [entry('legacy')]})
+        self.assertEqual(result['records'][0]['fault']['code'], 'INVALID_SWEEP')
+        self.assertIn('constant scalar series', result['records'][0]['fault']['message'])
+
     def test_visit_entries_resolve_for_the_given_state(self):
         result = spatial_eval({'input': car(), 'state': {'timeIndex': 0, 'indices': {'t': 2}},
                                'entries': [entry('probe')]})
@@ -439,6 +487,25 @@ class Loading(unittest.TestCase):
         result = spatial_load({'input': root, 'operation': 'car', 'expression': 'dataExtents'}, load=loader)
         self.assertEqual(result['records'][0]['operation'], 'car')
         self.assertEqual(result['observations']['operation'], 'car')
+
+    def test_case_time_observations_refuse_mixed_times_and_stale_drafts(self):
+        from schemaxis.spatial_actions import Draft
+        draft = car()
+        draft['times'] = {'source': 'reader', 'select': 'latest'}
+        request = {'input': draft, 'expression': 'extents(bodySurface).deltaX + time'}
+        observations = {'inputDigest': Draft(request).digest, 'state': {'timeIndex': 0, 'indices': {}},
+                        'extents': [{'node': 'bodySurface', 'port': 0, 'status': 'ok',
+                                     'bounds': BODY, 'caseTime': 2.0}]}
+        result = spatial_eval({**request, 'observations': observations})['records'][0]
+        self.assertEqual(result['value'], 6.5)
+        observations['extents'].append({'node': 'wheelSurface', 'port': 0, 'status': 'ok',
+                                        'bounds': WHEELS, 'caseTime': 1.0})
+        mixed = spatial_eval({**request, 'observations': observations})['records'][0]
+        self.assertEqual((mixed['state'], mixed['reason']), ('unresolved', 'stale-data'))
+        observations['extents'].pop()
+        draft['times']['select'] = 'first'
+        stale = spatial_eval({**request, 'observations': observations})['records'][0]
+        self.assertEqual((stale['state'], stale['reason']), ('unresolved', 'stale-data'))
 
     def draft(self):
         draft = car()

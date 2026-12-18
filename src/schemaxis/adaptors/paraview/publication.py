@@ -440,20 +440,21 @@ class Renderer:
         if list(output.GetDimensions())[:2] != writer['size'] or output.GetPointData().GetScalars() is None:
             fail('VERIFICATION_FAILED', 'image cannot be decoded at requested dimensions', str(path))
         pixels = output.GetPointData().GetScalars()
-        first = pixels.GetTuple(0)
-        if all(pixels.GetTuple(i) == first for i in range(pixels.GetNumberOfTuples())):
-            fail('VERIFICATION_FAILED', 'image has uniform pixels', str(path))
         channels = pixels.GetNumberOfComponents()
         if channels not in ((4,) if transparent else (3, 4)):
             fail('VERIFICATION_FAILED', 'image channels do not match the requested background', str(path),
                  observed=channels)
-        from vtkmodules.util.numpy_support import vtk_to_numpy
-        samples = vtk_to_numpy(pixels)
+        if pixels.GetDataTypeAsString() != 'unsigned char':
+            fail('VERIFICATION_FAILED', 'image channels are not eight-bit samples', str(path))
+        if all(low == high for low, high in (pixels.GetRange(i) for i in range(channels))):
+            fail('VERIFICATION_FAILED', 'image has uniform pixels', str(path))
+        samples = memoryview(pixels).cast('B')
         if transparent:
-            background_pixels = int((samples[:, 3] == 0).sum())
+            background_pixels = sum(alpha == 0 for alpha in samples[3::channels])
         else:
-            expected = [round(255 * c) for c in colour]
-            background_pixels = int((abs(samples[:, :3].astype(int) - expected) <= 1).all(axis=1).sum())
+            red, green, blue = (round(255 * c) for c in colour)
+            background_pixels = sum(abs(r - red) <= 1 and abs(g - green) <= 1 and abs(b - blue) <= 1
+                                    for r, g, b in zip(samples[::channels], samples[1::channels], samples[2::channels]))
         for actual, expected in ((self.view.CameraFocalPoint, focal), (self.view.CameraPosition, position)):
             if any(abs(a-b) > 1e-8 * max(1, abs(b)) for a, b in zip(actual, expected)):
                 fail('VERIFICATION_FAILED', 'native camera differs from requested camera', str(path))
@@ -463,7 +464,7 @@ class Renderer:
                 'background': {'colour': list(self.view.Background), 'transparent': transparent,
                                'channels': channels, 'backgroundPixels': background_pixels},
                 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(),
-                'pixelSha256': hashlib.sha256(bytes(int(pixels.GetValue(i)) for i in range(pixels.GetNumberOfValues()))).hexdigest(),
+                'pixelSha256': hashlib.sha256(samples).hexdigest(),
                 'camera': {'position': list(self.view.CameraPosition), 'focalPoint': list(self.view.CameraFocalPoint),
                            'up': list(self.view.CameraViewUp), 'parallel': bool(self.view.CameraParallelProjection),
                            'scale': float(self.view.CameraParallelScale),

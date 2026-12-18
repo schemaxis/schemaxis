@@ -12,11 +12,80 @@ import sys
 import threading
 
 from . import Fault, Session, assess, plan
+from .catalogue import describe_operation, describe_workflow, find_operation
 from .documents import load_document
+
+DISTRIBUTIONS = ('schemaxis', 'schemaxis-core', 'schemaxis-adaptors')
+
+
+def installed_versions():
+    """Name each installed Schemaxis distribution with its version, the umbrella package first."""
+    from importlib.metadata import PackageNotFoundError, version
+    found = []
+    for name in DISTRIBUTIONS:
+        try:
+            found.append(f'{name} {version(name)}')
+        except PackageNotFoundError:
+            pass
+    if not found:
+        return 'schemaxis-core (not installed, so no version is recorded)'
+    return found[0] + (f" ({', '.join(found[1:])})" if found[1:] else '')
+
+
+class VersionAction(argparse.Action):
+    """Read the package metadata only when the version is asked for."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(installed_versions())
+        parser.exit()
+
+
+DISCOVERY = {
+    'describe': 'show how to author a workflow and its parameters',
+    'find': 'search installed operations by name or meaning',
+    'operation': 'show an operation contract and its document fragment',
+}
+
+
+def discovery(program, action, arguments):
+    """Print catalogue data as JSON without starting native applications."""
+    parser = argparse.ArgumentParser(prog=f'{program} {action}', description=DISCOVERY[action])
+    if action == 'find':
+        parser.add_argument('keywords', nargs='*', help='words to search for, or omit to list operations')
+    if action == 'operation':
+        parser.add_argument('name', help='exact operation name from find')
+    if action in ('find', 'operation'):
+        parser.add_argument('--adaptor', help='restrict the search to this adaptor')
+        parser.add_argument('--kind', help='restrict the search to this operation kind')
+    options = parser.parse_args(arguments)
+
+    if action == 'describe':
+        result = describe_workflow()
+    elif action == 'find':
+        result = find_operation(' '.join(options.keywords), options.adaptor, options.kind)
+    else:
+        matches = [row for row in find_operation(options.name, options.adaptor, options.kind)['operations']
+                   if row['name'] == options.name]
+        if not matches:
+            parser.error(f'No operation {options.name!r} matches. Use {program} find to search.')
+        if len(matches) > 1:
+            choices = ', '.join(f"{row['adaptor']}/{row['kind']}" for row in matches)
+            parser.error(f'Multiple operations named {options.name!r}: {choices}. Use --adaptor or --kind.')
+        row = matches[0]
+        result = describe_operation(row['adaptor'], row['kind'], row['name'])
+    print(json.dumps(result, indent=1))
+    return 0
 
 
 def main(arguments=None):
-    parser = argparse.ArgumentParser(prog='schemaxis-core', description=__doc__)
+    arguments = sys.argv[1:] if arguments is None else arguments
+    program = 'schemaxis' if os.path.basename(sys.argv[0]) == 'schemaxis' else 'schemaxis-core'
+    if arguments and arguments[0] in DISCOVERY:
+        return discovery(program, arguments[0], arguments[1:])
+    parser = argparse.ArgumentParser(
+        prog=program, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='Discovery commands:\n' + '\n'.join(
+            f'  {action:<10} {description}' for action, description in DISCOVERY.items()))
+    parser.add_argument('--version', action=VersionAction, nargs=0, help='show the installed versions and exit')
     parser.add_argument('action', choices=('check', 'plan', 'run'))
     parser.add_argument('template', help='the template, a JSON or YAML file')
     parser.add_argument('parameters', nargs='?', help='the parameters, a JSON or YAML file')

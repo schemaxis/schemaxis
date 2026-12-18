@@ -170,20 +170,3 @@ export function libraryRequest(item, documentValue, replacements = {}) {
   return {inserts: uniquifyInserts(documentValue, expandFields(inserts, fields, replacements, names)),
     fields: Object.fromEntries(Object.entries(fields).map(([key, spec]) => [names[key], clone(spec)]))};
 }
-
-/**
- * Fix a library request to one editor scope: fields are namespaced against the
- * whole `root` when given, and literal targets are rebased below `base`.
- */
-export function scopeRequest(request, {base = '', root} = {}) {
-  const scoped = root === undefined ? {...request, inserts: clone(request.inserts), fields: clone(request.fields || {})}
-    : namespaceRequest(request, root);
-  return {...scoped, inserts: scoped.inserts.map((insert) => ({...insert,
-    at: insert.at === '@cursor' ? insert.at : base + insert.at}))};
-}
-
-/** Indices of planned actions that replace the scope root at `base`, or a value containing it. */
-export function scopeReplacements(summaries, base = '') {
-  return summaries.flatMap((entry, index) => entry.effect === 'replace'
-    && (entry.pointer === base || base.startsWith(entry.pointer + '/')) ? [index] : []);
-}

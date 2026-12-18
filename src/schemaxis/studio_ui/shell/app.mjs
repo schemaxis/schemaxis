@@ -19,8 +19,8 @@ import {openSpatial} from '../windows/spatial/panel.mjs';
 
 const RAIL = [
   {type: 'start', icon: 'home', label: 'Start'},
-  {type: 'designer', icon: 'flow', label: 'Workflow Designer', roles: ['admin', 'dev']},
-  {type: 'workbench', icon: 'adaptor', label: 'Adaptor Workbench', roles: ['admin', 'dev']},
+  {type: 'designer', icon: 'flow', label: 'Workflow Designer'},
+  {type: 'workbench', icon: 'adaptor', label: 'Adaptor Workbench'},
   {type: 'runner', icon: 'play', label: 'Case Runner'},
   {type: 'results', icon: 'folder', label: 'Results'},
   {type: 'schedules', icon: 'play', label: 'Schedules'},
@@ -45,8 +45,9 @@ function createContext() {
     notify.suppressed = ctx.setting('notifications.suppress') === true;
     if (notify.suppressed) notify.container.replaceChildren();
   });
-  ctx.openVariables = () => ctx.call(() => openVariables(ctx), {title: 'Could not open variables'});
-  ctx.openSpatial = () => ctx.call(() => openSpatial(ctx), {title: 'Could not open Spatial'});
+  ctx.canAuthor = () => ctx.role() !== 'user' && !ctx.windows.active()?.window.isReadOnly?.();
+  ctx.openVariables = () => ctx.canAuthor() && ctx.call(() => openVariables(ctx), {title: 'Could not open variables'});
+  ctx.openSpatial = () => ctx.canAuthor() && ctx.call(() => openSpatial(ctx), {title: 'Could not open Spatial'});
 
   /** Run an async action; report failures and return undefined on error. */
   ctx.call = async (action, {title, quiet, source} = {}) => {
@@ -79,14 +80,16 @@ function createContext() {
     }
   };
 
-  ctx.openDocument = (documentId) => {
+  ctx.openDocument = (documentId, {readOnly = false} = {}) => {
     const server = store.get().server;
     const record = server && server.documents.find((item) => item.id === documentId);
     if (!record) {
       notify.warn('Document not found', {body: 'It may have been closed in another window.'});
       return;
     }
-    ctx.windows.open(windowFor(record.provider), {document: documentId});
+    const view = record.provider === 'workflow' && (readOnly || ctx.role() === 'user')
+      ? 'file-inspection' : windowFor(record.provider);
+    ctx.windows.open(view, {document: documentId, ...(readOnly ? {readOnly} : {})});
   };
 
   ctx.openResults = (detail = {}) => {
@@ -145,8 +148,10 @@ function buildTopbar(ctx) {
       const dark = document.documentElement.dataset.theme === 'dark';
       setSetting(ctx, {theme: dark ? 'light' : 'dark'});
     }}, icon('moon'));
+  const variables = h('button', {class: 'button ghost small', onClick: () => ctx.openVariables()}, 'Variables & expressions');
+  const spatial = h('button', {class: 'button ghost small', onClick: () => ctx.openSpatial()}, 'Spatial');
   const liveData = h('button', {class:'button ghost small', 'aria-label':'Live Data selection',
-    title:'Select data to keep loaded; memory includes native application overhead', onClick:()=>ctx.call(()=>openLiveData(ctx))}, '○ Live Data off');
+    title:'Select data to keep loaded; memory includes native application overhead', onClick:()=>ctx.canAuthor() && ctx.call(()=>openLiveData(ctx))}, '○ Live Data off');
   const element = h('header', {class: 'topbar'},
     h('div', {class: 'brand'},
       h('span', {class: 'brand-mark', 'aria-hidden': 'true'}, 'S'),
@@ -158,13 +163,16 @@ function buildTopbar(ctx) {
       h('button', {class: 'button ghost small', 'aria-label': 'Bottom panel',
         title: 'Show or hide Problems, Jobs, Log and Console (Ctrl+J)',
         onClick: () => ctx.store.set(state => ({panelOpen: !state.panelOpen}))}, icon('panel'), 'Panel'),
-      h('button', {class: 'button ghost small', onClick: () => ctx.openVariables()}, 'Variables & expressions'),
-      h('button', {class: 'button ghost small', onClick: () => ctx.openSpatial()}, 'Spatial'),
+      variables, spatial,
       h('button', {class: 'button ghost small', onClick: () => ctx.openHelp()}, 'Help'),
       roleButton,
       themeButton,
       h('button', {class: 'button ghost small icon-only', 'aria-label': 'Settings', 'data-tooltip': 'Settings',
         'data-tooltip-position': 'below', onClick: () => ctx.windows.open('settings')}, icon('gear'))));
+  const authoring = () => { variables.disabled = spatial.disabled = liveData.disabled = !ctx.canAuthor(); };
+  ctx.store.watch(state => state.settings, authoring);
+  ctx.windows.store.subscribe(authoring);
+  authoring();
   ctx.store.subscribe((state) => {
     const data = state.server?.liveData;
     liveData.textContent = data?.loading ? '● Live Data loading…' : data?.enabled ? `● Live Data ${memoryLabel(data.bytes)}` : '○ Live Data off';
@@ -265,7 +273,11 @@ function registerCommands(ctx) {
   c.register({id: 'adaptor.new', title: 'New adaptor instance…', group: 'Adaptor Workbench', icon: 'adaptor',
     roles: ['admin', 'dev'], run: () => ctx.bus.emit('new-instance')});
   c.register({id: 'file.open', title: 'Open input file…', group: 'File', icon: 'folder',
-    roles: ['admin', 'dev'], run: () => ctx.bus.emit('open-file')});
+    run: () => ctx.bus.emit('open-file')});
+  c.register({id: 'file.inspect', title: 'Open read-only file…', group: 'File', icon: 'folder',
+    roles: ['admin', 'dev'], run: () => ctx.bus.emit('open-file', {readOnly: true})});
+  c.register({id: 'file.templateFolder', title: 'Open template folder…', group: 'File', icon: 'folder',
+    run: () => ctx.bus.emit('open-file', {folder: true})});
   c.register({id: 'schema.open', title: 'Open Schema Editor', group: 'Schema Editor', icon: 'braces',
     roles: ['admin', 'dev'], run: () => ctx.windows.open('schema-editor', {id: 'scratch'})});
   c.register({id: 'runner.open', title: 'Open Case Runner', group: 'Case Runner', icon: 'play',
@@ -341,6 +353,9 @@ async function start() {
   if (!ctx.windows.restore(valid)) {
     ctx.windows.open('start');
   }
+  const startup = await ctx.call(() => api.get('/api/startup'), {title: 'Could not open startup input'});
+  if (startup?.document) ctx.openDocument(startup.document, {readOnly: startup.readOnly});
+  else if (startup?.file) ctx.windows.open(startup.view, {id: startup.file, file: startup.file});
   setInterval(() => {
     if (!document.hidden) {
       ctx.refresh();

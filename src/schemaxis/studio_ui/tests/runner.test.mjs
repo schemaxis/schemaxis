@@ -1,6 +1,7 @@
 // Copyright (C) 2026 David L F Gaden
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {Api} from '../lib/api.mjs';
 import {parseParameter, constraintText} from '../windows/runner/parameters.mjs';
 import {stlGeometry, viewerKind} from '../windows/runner/artifacts.mjs';
 
@@ -49,4 +50,14 @@ test('binary and ASCII STL preserve original coordinates and reject invalid geom
   assert.throws(() => stlGeometry(new TextEncoder().encode('vertex NaN 1 2').buffer, 'part', 'r'));
   view.setFloat32(96, Infinity, true);
   assert.throws(() => stlGeometry(binary, 'part', 'r'), /finite vertices/);
+});
+
+test('a failed job is a terminal snapshot while a failed request rejects', async (t) => {
+  const fault = {code: 'MODULE_ROUTE_UNAVAILABLE', message: 'No application module'};
+  const failed = {status: 'failed', fault};
+  const api = new Api('test');
+  t.mock.method(globalThis, 'fetch', async () => Response.json(failed));
+  assert.deepEqual(await api.get('/api/jobs/example'), failed);
+  await assert.rejects(api.waitForJob('example'), {code: fault.code});
+  await assert.rejects(api.post('/api/cases', {action: 'run'}), {code: fault.code});
 });

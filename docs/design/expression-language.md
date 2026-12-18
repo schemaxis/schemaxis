@@ -1,6 +1,7 @@
 # Expression language
 
-Status: design approved on 10 November 2026 after three review rounds.
+Status: approved at Gate 0 on 10 November 2026, after three drafts and the
+review recorded in `verification/spatial-review-gate0.md`. Design direction;
 `docs/reference` and the README say what is implemented. From here the grammar
 changes only through a recorded amendment (section 15).
 
@@ -227,13 +228,14 @@ unknown function is `EXPR_UNKNOWN_FUNCTION`; an unknown property is
 
 | Property | On | Result | Meaning |
 | --- | --- | --- | --- |
-| `.x .y .z` | vector | scalar | Components. |
-| `.length` | vector | scalar | Euclidean length. |
+| `.x .y .z` or `.X .Y .Z` | vector | scalar | Components. |
+| `.length .magnitude` | vector | scalar | Euclidean length. |
 | `.valid` | box | boolean | False for an invalid box (section 7). Never faults. |
 | `.min .max` | box | vector | Lower and upper corners. |
 | `.mid` | box | vector | `min/2 + max/2` per axis. |
 | `.size` | box | vector | `max - min` per axis; a flat axis gives 0. |
 | `.span` | box | scalar | Length of the diagonal, `size.length`. |
+| `.volume` | box | scalar | Product of the three axis lengths. A flat box has zero volume. |
 | `.deltaX .deltaY .deltaZ` | box | scalar | `size.x`, `size.y`, `size.z`. |
 
 Every box property except `.valid` faults with `EXPR_INVALID_BOX` on an invalid
@@ -246,14 +248,16 @@ selections.
 | --- | --- | --- | --- |
 | scalar, scalar | scalar | scalar | scalar |
 | vector, vector | per component | per component | per component |
-| vector, scalar | per component | per component | per component |
-| scalar, vector | per component | per component | per component |
+| vector, scalar | `EXPR_TYPE` | per component | per component |
+| scalar, vector | `EXPR_TYPE` | per component | per component |
 
-These match `$calc`. Unary `-` and `+` apply to a scalar or vector. `%` is the
-remainder of scalars only, with the sign of the left operand (`-7 % 3` is
-`-1`). Division or remainder by zero in any component is `EXPR_DOMAIN`. No
-arithmetic operator accepts a box, boolean, string, json or unknown value; use
-the box functions and casts.
+Addition and subtraction require two scalars or two vectors. To add a vector's
+length to a scalar, use `s + v.magnitude`. The legacy `$calc` marker retains its
+per-component arithmetic on mixed operands. Unary `-` and `+` apply to a scalar
+or vector. `%` is the remainder of scalars only, with the sign of the left
+operand (`-7 % 3` is `-1`). Division or remainder by zero in any component is
+`EXPR_DOMAIN`. Arithmetic operators require scalars or vectors. Use box
+functions for boxes and casts for JSON or unknown values.
 
 ### 6.2a Comparison, logic and conditionals
 
@@ -1081,7 +1085,8 @@ entry, selection and a cast. Appendix B plans direct forms.
 
 ## 15. Amendments
 
-Approved on 12 November 2026 during the Studio integration review.
+Amendments 1–7 were approved by David on 12 November 2026, during the Stage 2
+cross-review (`verification/spatial-review-stage2.md`).
 
 1. **Section 11.2, `upstream`.** `spatial.inputs.upstream` carries nothing.
    A value read from a verified producer is a literal of the effective
@@ -1118,6 +1123,10 @@ Approved on 12 November 2026 during the Studio integration review.
    schedule; a declared sweep steps faster than a `sync` group in every case.
    This replaces the earlier behaviour in which a pipeline stepped a sweep
    with late ends inside each visit of a study.
+8. **Sections 6.1 and 6.2, typed addition and subtraction and spatial
+   properties.** String expressions require matching operand types for
+   `+` and `-`. Add vector `.magnitude`, uppercase vector component aliases
+   and box `.volume`.
 
 ## Appendix A. Host actions
 
@@ -1172,6 +1181,9 @@ resolve.
 
 ### A.2 `spatial_list`
 
+Optional request field `includeTypedEntries: true` includes string and boolean entries
+alongside spatial entries for typed authoring controls.
+
 Lists the spatial entries of the selected document, or of every operation and
 the envelope when `operation` is omitted for a workflow.
 
@@ -1182,6 +1194,8 @@ Response adds:
   fastest first, and `states`, the number of visits;
 - `functions`: `[{"name", "kind": "builtin"|"catalogue", "parameters",
   "result"}]`, for completion in the shared input.
+- `properties`: property names and result types keyed by receiver type, for
+  example `{"vector": {"x": "scalar"}, "box": {"min": "vector"}}`.
 
 ### A.3 `spatial_eval`
 

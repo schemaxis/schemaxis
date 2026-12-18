@@ -15,7 +15,7 @@ import {createEmitter, createFrame, isTyping, watchTheme} from './common.mjs';
 import {
   CRISP_ZOOM, centredTransform, clampPan, fitTransform, GRID_ZOOM, pixelAt, steppedZoom, zoomAt,
 } from './image-math.mjs';
-import {buildImageToolbar, decodeImages, drawImageView, PixelSampler} from './image-parts.mjs';
+import {buildImageToolbar, decodeImages, drawImageView, imageRegion, PixelSampler} from './image-parts.mjs';
 
 export function createImageViewer(container, options = {}) {
   const events = createEmitter();
@@ -42,6 +42,7 @@ export function createImageViewer(container, options = {}) {
   let drag = null;
   let fitted = false;
   let hoverPixel = null;
+  let selectedPixel = null;
 
   const toolbar = buildImageToolbar({
     fit: () => fit(),
@@ -67,7 +68,8 @@ export function createImageViewer(container, options = {}) {
   function draw() {
     drawRequest = 0;
     const image = current();
-    drawImageView(canvas, image, transform, {grid: grid && transform?.scale >= GRID_ZOOM, highlight: hoverPixel});
+    drawImageView(canvas, image, transform, {grid: grid && transform?.scale >= GRID_ZOOM,
+      highlight: hoverPixel, selected: selectionInFrame(image)});
     toolbar.update({
       scale: transform?.scale ?? null,
       grid,
@@ -156,14 +158,27 @@ export function createImageViewer(container, options = {}) {
       hoverPixel = pixel;
       invalidate();
     }
+    updateReadout();
+  }
+
+  function selectionInFrame(image) {
+    if (!image || !selectedPixel || selectedPixel.index !== index) return null;
+    const x = selectedPixel.x - image.offsetX, y = selectedPixel.y - image.offsetY;
+    return x >= 0 && y >= 0 && x < image.width && y < image.height ? [x, y] : null;
+  }
+
+  function updateReadout() {
+    const image = current();
+    const selected = selectedPixel?.index === index ? selectedPixel : null;
+    const pixel = hoverPixel || selectionInFrame(image);
     if (!pixel) {
-      statusLeft.textContent = '';
+      statusLeft.textContent = selected ? `Selected x ${selected.x}  y ${selected.y} · outside crop` : '';
       return;
     }
-    const image = current();
-    const rgba = sampler.sample(image.source, pixel[0] + image.offsetX, pixel[1] + image.offsetY);
+    const x = pixel[0] + image.offsetX, y = pixel[1] + image.offsetY;
+    const rgba = sampler.sample(image.source, x, y);
     const colour = rgba ? `  RGBA ${rgba.map((v) => String(v).padStart(3, ' ')).join(' ')}` : '';
-    statusLeft.textContent = `x ${pixel[0] + image.offsetX}  y ${pixel[1] + image.offsetY}${colour}`;
+    statusLeft.textContent = `${hoverPixel ? '' : 'Selected '}x ${x}  y ${y}${colour}`;
   }
 
   function emitPick(pixel) {
@@ -171,6 +186,9 @@ export function createImageViewer(container, options = {}) {
       return;
     }
     const payload = pickPayload(pixel);
+    selectedPixel = {x: payload.x, y: payload.y, index};
+    readout(null);
+    invalidate();
     events.emit('pick', payload);
   }
 
@@ -258,6 +276,10 @@ export function createImageViewer(container, options = {}) {
     } else if (key === 'Enter') {
       const {width, height} = viewSize();
       emitPick(pixelUnder(width / 2, height / 2));
+    } else if (key === 'Escape') {
+      selectedPixel = null;
+      readout(null);
+      invalidate();
     } else {
       return;
     }
@@ -281,6 +303,7 @@ export function createImageViewer(container, options = {}) {
       fit();
     }
     updateMeta();
+    readout(null);
     invalidate();
     events.emit('frame', {index, count: frames.length});
   }
@@ -309,6 +332,9 @@ export function createImageViewer(container, options = {}) {
     if (image.sprite) {
       parts.push(`frame ${image.width} × ${image.height}`);
     }
+    if (image.region) {
+      parts.push(`crop ${image.width} × ${image.height} at (${image.offsetX}, ${image.offsetY})`);
+    }
     if (image.type) {
       parts.push(image.type.replace('image/', '').toUpperCase());
     }
@@ -321,10 +347,10 @@ export function createImageViewer(container, options = {}) {
 
   // ---- public API ------------------------------------------------------------
 
-  async function load(input) {
+  async function load(input, {keepFrame = false, current: isCurrent = () => true} = {}) {
     const token = ++loadToken;
     pause();
-    frame.setState('loading', 'Decoding image…');
+    if (!keepFrame) frame.setState('loading', 'Decoding image…');
     let decoded;
     try {
       const data = await input;
@@ -335,12 +361,14 @@ export function createImageViewer(container, options = {}) {
       fps = Number.isFinite(descriptor.fps) && descriptor.fps > 0 ? descriptor.fps : 8;
       decoded = await decodeImages(descriptor);
     } catch (error) {
-      if (token === loadToken) {
+      if (token === loadToken && isCurrent() && !keepFrame) {
         showError(error?.message || String(error));
       }
+      if (token === loadToken && isCurrent() && keepFrame) throw error;
       return null;
     }
-    if (token !== loadToken) {
+    if (token !== loadToken || !isCurrent()) {
+      for (const item of new Set(decoded.map(item => item.source))) item.close?.();
       return null;
     }
     for (const old of frames) {
@@ -348,15 +376,27 @@ export function createImageViewer(container, options = {}) {
     }
     frames = decoded;
     index = 0;
+    hoverPixel = selectedPixel = null;
     sampler.reset();
     fitted = false;
     frame.setState('ready');
     updateMeta();
+    updateReadout();
     resize();
     const image = current();
     const summary = {width: image.fileWidth, height: image.fileHeight, frames: frames.length, digest: image.digest};
     events.emit('load', summary);
     return summary;
+  }
+
+  /** Change the visible crop of the currently loaded source while preserving its zoom. */
+  function setRegion(region) {
+    if (frames.length !== 1 || current().sprite) return false;
+    frames[0] = imageRegion(current(), region);
+    readout(null);
+    updateMeta();
+    resize();
+    return true;
   }
 
   function resize() {
@@ -377,6 +417,7 @@ export function createImageViewer(container, options = {}) {
       old.source.close?.();
     }
     frames = [];
+    hoverPixel = selectedPixel = null;
     transform = null;
     statusLeft.textContent = '';
     statusRight.textContent = '';
@@ -417,6 +458,7 @@ export function createImageViewer(container, options = {}) {
     getTransform: () => (transform ? {...transform} : null),
     setTransform: (next) => setTransform({...transform, ...next}),
     setGrid,
+    setRegion,
     showFrame,
     play,
     pause,

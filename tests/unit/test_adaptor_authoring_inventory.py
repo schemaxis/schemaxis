@@ -7,7 +7,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -63,15 +62,6 @@ def builtins():
 
 def records(result, row):
     return {name: result['records'][row[name]] for name in inventory.DIMENSIONS}
-
-
-SHOTCUT_OWNER = 'shotcut/schemaxis.shotcut~11/operation:editTimeline'
-SHOTCUT_LOCAL = {
-    'shotcut/schemaxis.shotcut~11/entity:~1properties~1nodes~1items~1properties~1options~1properties~1assets~1items':
-        ('target', '/properties/nodes/items/properties/options/properties/assets/items/properties/name'),
-    'shotcut/schemaxis.shotcut~11/entity:~1properties~1nodes~1items~1properties~1options~1properties~1clips~1items':
-        ('consumer', '/properties/nodes/items/properties/options/properties/clips/items/properties/asset'),
-}
 
 
 def fixture_schema():
@@ -354,38 +344,8 @@ class Reconciliation(FullInventory):
         surface = 'paraview/schemaxis~11/operation:foam/$defs/options-foam/properties/regions'
         self.assertEqual(inventory.split_key(surface),
                          ('paraview', 'schemaxis/1', 'operation:foam', '/$defs/options-foam/properties/regions'))
-        timelines = [row for row in self.result['items'] if row['adaptor'] == 'shotcut'
-                     and row['item'].startswith('operation:editTimeline')]
-        self.assertEqual([row['key'] for row in timelines],
-                         ['shotcut/schemaxis.shotcut~11/operation:editTimeline'])
-        self.assertEqual((timelines[0]['operation'], timelines[0]['route']),
-                         ('editTimeline', 'schemaxis.shotcut/1'))
-        self.assertFalse(any(gap['code'] == 'duplicate-catalogue-id'
-                             and inventory.split_key(gap['key'])[0] == 'shotcut'
-                             for gap in self.result['gaps']))
-
-    def test_intentional_duplicate_catalogue_entries_keep_distinct_keys_and_gap(self):
-        schema = fixture_schema()
-        entry = {'id': 'operation:thing', 'operation': 'thing', 'title': 'Thing',
-                 'group': 'filters', 'at': '/nodes/-',
-                 'schema': schema['properties']['nodes']['items']}
-        collector = inventory.Collector('builtin')
-        inventory._route(collector, 'fixture', 'fixture/1', 'primary', schema,
-                         [entry, copy.deepcopy(entry)], fixture_declarations(), {}, ['fixture:schema'])
-        result = inventory.assemble(collector, 'builtin', 0)
-        rows = [row for row in result['items'] if row['item'].startswith('operation:thing')]
-        self.assertEqual([row['key'] for row in rows],
-                         ['fixture/fixture~11/operation:thing', 'fixture/fixture~11/operation:thing@2'])
-        for row in rows:
-            self.assertEqual(inventory.split_key(row['key'])[:3],
-                             (row['adaptor'], row['route'], row['item']))
-            self.assertEqual((row['operation'], row['route'], row['catalogue']['id']),
-                             ('thing', 'fixture/1', 'operation:thing'))
-            self.assertEqual(row['projection'], 'projected')
-        gaps = [gap for gap in result['gaps'] if gap['code'] == 'duplicate-catalogue-id']
-        self.assertEqual(len(gaps), 1)
-        self.assertEqual(gaps[0]['key'], 'fixture/fixture~11/operation:thing')
-        self.assertIn('2 Add catalogue entries share this id', gaps[0]['detail'])
+        self.assertIn('shotcut/schemaxis.shotcut~11/operation:editTimeline@2', self.items)
+        self.assertIn('duplicate-catalogue-id', {gap['code'] for gap in self.result['gaps']})
 
     def test_statuses_stay_separate_and_unknowns_stay_unknown(self):
         assessed, reviewed = set(), {}
@@ -396,43 +356,22 @@ class Reconciliation(FullInventory):
                     self.assertIn(value[status], allowed)
                 if value['implementation'] == 'not-applicable':
                     self.assertTrue(value.get('rationale'), row['key'])
-                    self.assertIn(value['assessment'], ('derived', 'assessed'), row['key'])
-                    if value['assessment'] == 'assessed':
-                        self.assertTrue(entries[row['key']][name]['evidence'], row['key'])
+                    self.assertEqual(value['assessment'], 'derived', row['key'])
                 if value['assessment'] == 'assessed':
                     assessed.add(row['key'])
                 # Review credit comes only from an explicit judged ledger record.
                 judged = entries.get(row['key'], {}).get(name, {}).get('review')
                 self.assertEqual(value['review'], judged or 'not-reviewed', (row['key'], name))
-                if row['key'] in SHOTCUT_LOCAL and name == 'renaming':
-                    self.assertIn(value['review'], ('not-reviewed', 'accepted'))
-                    self.assertEqual((value['assessment'], value['implementation'], value['qualification']),
-                                     ('assessed', 'partial', 'not-qualified'))
-                elif value['review'] != 'not-reviewed':
+                if value['review'] != 'not-reviewed':
                     reviewed[(row['key'], name)] = {status: value[status] for status in inventory.STATUSES}
         self.assertLessEqual(assessed, set(entries))
-        # The five scoped rename reviews are separate from the singleton exclusion.
-        accepted = {
+        # Exactly one bounded accepted record: the pure core rename preview, still partial and unqualified.
+        self.assertEqual(reviewed, {('paraview/schemaxis~11/operation:extractBlock', 'renaming'): {
             'assessment': 'assessed', 'implementation': 'partial', 'review': 'accepted',
-            'qualification': 'not-qualified'}
-        self.assertEqual(reviewed, {
-            ('paraview/schemaxis~11/operation:extractBlock', 'renaming'): accepted,
-            ('calc/schemaxis.calc~11/operation:fromRows', 'renaming'): accepted,
-            ('calc/schemaxis.calc~11/operation:fromTypedRows', 'renaming'): accepted,
-            ('calc/schemaxis.calc~11/operation:readCSV', 'renaming'): accepted,
-            ('calc/schemaxis.calc~11/operation:readTypedCSV', 'renaming'): accepted,
-            ('shotcut/schemaxis.shotcut~11/operation:editTimeline', 'multiMode'): {
-                **accepted, 'implementation': 'not-applicable', 'qualification': 'not-required'}})
-        timeline = records(self.result, self.items['shotcut/schemaxis.shotcut~11/operation:editTimeline'])
-        self.assertEqual({status: timeline['multiMode'][status] for status in inventory.STATUSES}, {
-            'assessment': 'assessed', 'implementation': 'not-applicable', 'review': 'accepted',
-            'qualification': 'not-required'})
-        for dimension in ('naming', 'renaming', 'subset'):
-            self.assertEqual(timeline[dimension]['review'], 'not-reviewed')
-            self.assertEqual(timeline[dimension]['qualification'], 'not-qualified')
+            'qualification': 'not-qualified'}})
         slice_ = records(self.result, self.items['paraview/schemaxis~11/operation:slice'])
-        self.assertEqual((slice_['multiMode']['assessment'], slice_['multiMode']['implementation']), ('derived', 'implemented'))
-        self.assertEqual(slice_['naming']['implementation'], 'implemented')
+        self.assertEqual((slice_['multiMode']['assessment'], slice_['multiMode']['implementation']), ('unassessed', 'unknown'))
+        self.assertEqual(slice_['naming']['implementation'], 'generic-fallback')
         self.assertEqual(slice_['naming']['qualification'], 'not-qualified')
         self.assertEqual(slice_['renaming']['implementation'], 'not-implemented')
         extract = records(self.result, self.items['paraview/schemaxis~11/operation:extractBlock'])
@@ -441,100 +380,19 @@ class Reconciliation(FullInventory):
         self.assertEqual(extract['renaming']['implementation'], 'partial')
         spatial = records(self.result, self.items['blender/schemaxis.blender~11/document:definitions'])
         self.assertEqual((spatial['renaming']['implementation'], spatial['renaming']['assessment']), ('generic-rule', 'unassessed'))
-        implemented = {row['key'] for row in self.result['items']
-                       if records(self.result, row)['multiMode']['implementation'] == 'implemented'}
-        from schemaxis.studio_catalogue import catalogue
-        declared = {
-            inventory.item_key('workflow-design', 'schemaxis.workflow-design/2', item)
-            for item in ('document:outputs', unit('/properties/outputs/additionalProperties'))
-        }
-        for provider in builtins():
-            for version in registry.metadata(provider)['routes']:
-                projection = catalogue(provider, version)
-                queue, definitions_used = [], set()
-                projected_ids = {entry['schema'].get('x-studio-guide', {}).get('address'): entry['id']
-                                 for entry in projection['items']
-                                 if entry['schema'].get('x-studio-guide', {}).get('authoring')}
-                for entry in projection['items']:
-                    if entry.get('authoring', {}).get('multiMode'):
-                        declared.add(inventory.item_key(provider, version, entry['id']))
-                    queue.append(entry['schema'])
-                while queue:
-                    for _, node in inventory.fields(queue.pop()):
-                        guide = node.get('x-studio-guide', {})
-                        address = guide.get('address', '')
-                        ref = node.get('$ref', '')
-                        inherited = {}
-                        if ref.startswith('#/$defs/'):
-                            target = ref[len('#/$defs/'):].replace('~1', '/').replace('~0', '~')
-                            definition = projection['definitions'].get(target)
-                            if definition is not None:
-                                inherited = definition.get('x-studio-guide', {}).get('authoring', {})
-                                if ref not in definitions_used:
-                                    queue.append(definition)
-                                    definitions_used.add(ref)
-                        if guide.get('authoring', inherited).get('multiMode'):
-                            if address in projected_ids or re.search(r'/items(?:/(?:oneOf|anyOf)/[0-9]+)?$', address):
-                                identity = projected_ids.get(address, unit(address))
-                                declared.add(inventory.item_key(provider, version, identity))
-        self.assertEqual(implemented, declared)
-        for key, classification in (
-                ('aseprite/schemaxis.aseprite~11/operation:rect', 'sequential'),
-                ('cantera/schemaxis.cantera~11/operation:equilibrate', 'singleton')):
-            policy = records(self.result, self.items[key])['multiMode']
-            self.assertEqual((policy['implementation'], policy['classification']), ('not-applicable', classification))
+        implemented = [row['key'] for row in self.result['items']
+                       if records(self.result, row)['multiMode']['implementation'] == 'implemented']
+        self.assertEqual(implemented, ['paraview/schemaxis~11/operation:extractBlock'])
 
-
-    def test_subset_controls_come_from_guidance_or_unique_enumerations(self):
-        controlled = {row['key'] for row in self.result['surfaces'] if row.get('control') not in (None, 'enum-subset', 'reader-array-domain', 'input-subset', 'file-subset')}
+    def test_subset_controls_come_from_declared_controls_only(self):
+        controlled = {row['key'] for row in self.result['surfaces'] if row.get('control')}
         self.assertEqual(controlled, {
             'paraview/schemaxis~11/operation:extractBlock/$defs/options-extractBlock/properties/selectors',
             'paraview/schemaxis~11/operation:foam/$defs/options-foam/properties/cellArrays',
-            'paraview/schemaxis~11/operation:foam/$defs/options-foam/properties/regions',
-            'paraview/schemaxis~11/operation:cellToPoint/$defs/options-cellToPoint/properties/arrays/anyOf/0',
-            'paraview/schemaxis~11/operation:pointToCell/$defs/options-pointToCell/properties/arrays/anyOf/0',
-            'paraview/schemaxis~11/operation:passArrays/$defs/options-passArrays/properties/pointArrays/anyOf/0',
-            'paraview/schemaxis~11/operation:passArrays/$defs/options-passArrays/properties/cellArrays/anyOf/0',
-            'paraview/schemaxis~11/operation:pvPassArrays/$defs/options-pvPassArrays/properties/PointDataArrays/anyOf/0',
-            'paraview/schemaxis~11/operation:pvPassArrays/$defs/options-pvPassArrays/properties/CellDataArrays/anyOf/0',
-            'paraview/schemaxis~11/operation:pvCellDatatoPointData/$defs/options-pvCellDatatoPointData/properties/CellDataArraytoprocess/anyOf/0',
-            'paraview/schemaxis~11/operation:pvPointDatatoCellData/$defs/options-pvPointDatatoCellData/properties/PointDataArraytoprocess/anyOf/0',
-            'octave/schemaxis.octave~11/document:outputs/properties/outputs',
-            'paraview/schemaxis~11/operation:pvExtractBlock/$defs/options-pvExtractBlock/properties/Selectors/anyOf/0',
-            'blender/schemaxis.blender~11/document:scenes/properties/scenes/items/properties/visible',
-            'blender/schemaxis.blender~11/document:scenes/properties/scenes/items/properties/meshes',
-            'paraview/schemaxis~11/scene:geometry/properties/scenes/items/properties/geometry',
-            'hdf5/schemaxis.hdf5~11/definition:data/$defs/data/properties/columns',
-            'hdf5/schemaxis.hdf5~11/definition:extract/$defs/extract/properties/fields',
-            'hdf5/schemaxis.hdf5~11/definition:tolerance/$defs/tolerance/properties/paths',
-            'hdf5/schemaxis.hdf5~11/definition:dimension/$defs/dimension/properties/scales',
-            'hdf5/schemaxis.hdf5~11/definition:edit/$defs/edit/properties/fields',
-            'oracle/schemaxis.oracle~11/definition:window/$defs/window/properties/partitionBy',
-            'oracle/schemaxis.oracle~11/definition:inspection/$defs/inspection/properties/names',
-            'exiftool/schemaxis.exiftool~11/document:edits/properties/edits/properties/keywords/properties/remove',
-            'exiftool/schemaxis.exiftool~11/entity:~1oneOf~14~1properties~1itemEdits~1items/oneOf/4/properties/itemEdits/items/properties/edits/properties/keywords/properties/remove',
-            'exiftool/schemaxis.exiftool~11/entity:~1properties~1itemEdits~1items/properties/itemEdits/items/properties/edits/properties/keywords/properties/remove',
-            'exiftool/schemaxis.exiftool~11/operation:editMetadata/oneOf/4/properties/edits/properties/keywords/properties/remove',
-            *(row['key'] for row in self.result['surfaces'] if row.get('control') == 'document-entries')})
-        static = {row['key'] for row in self.result['surfaces'] if row.get('control') == 'enum-subset'}
-        self.assertTrue(any(key.startswith('freecad/') and key.endswith('/properties/views') for key in static), static)
-        self.assertTrue(any(key.startswith('exiftool/') for key in static), static)
-        reader_domains = {row['key'] for row in self.result['surfaces'] if row.get('control') == 'reader-array-domain'}
-        self.assertIn('paraview/schemaxis~11/operation:pvXMLUnstructuredGridReader/'
-                      '$defs/options-pvXMLUnstructuredGridReader/properties/PointArrayStatus/anyOf/0', reader_domains)
-        file_lists = {row['key'] for row in self.result['surfaces'] if row.get('control') == 'file-subset'}
-        self.assertIn('paraview/schemaxis~11/operation:pvXMLUnstructuredGridReader/'
-                      '$defs/options-pvXMLUnstructuredGridReader/properties/FileName', file_lists)
+            'paraview/schemaxis~11/operation:foam/$defs/options-foam/properties/regions'})
         for row in self.result['surfaces']:
-            result = inventory.record(self.result, row, 'subset')
-            if row.get('control') == 'input-subset':
-                self.assertTrue(row['port']['multiple'])
-                self.assertEqual(result['implementation'], 'implemented')
-            elif row['key'] in static | reader_domains | file_lists:
-                self.assertEqual((result['assessment'], result['implementation'], result['review']),
-                                 ('derived', 'implemented', 'not-reviewed'))
-            elif row['key'] not in controlled:
-                self.assertNotEqual(result['implementation'], 'implemented', row['key'])
+            if row['key'] not in controlled:
+                self.assertNotEqual(inventory.record(self.result, row, 'subset')['implementation'], 'implemented', row['key'])
 
     def test_summary_is_deterministic_and_matches_counts(self):
         text = inventory.summary(self.result)
@@ -556,20 +414,9 @@ class NestedUnits(FullInventory):
             row = self.items[inventory.item_key('blender', 'schemaxis.blender.production/1', unit(address))]
             self.assertEqual(row['kind'], 'nested-member')
             self.assertEqual(row['anchors'], [address])
-            for name, value in records(self.result, row).items():
-                if name == 'multiMode' and address.endswith('/nodes/items'):
-                    self.assertEqual(value['basis'], 'discriminated collection member')
-                elif name == 'naming' and address.endswith('/nodes/items'):
-                    self.assertEqual(value['basis'], 'shared naming location')
-                elif name == 'multiMode' and address.endswith('/materialGraphs/items'):
-                    self.assertEqual(value['basis'], 'adaptor collection semantics')
-                elif name == 'naming' and address.endswith('/materialGraphs/items'):
-                    self.assertEqual(value['implementation'], 'implemented')
-                elif address.endswith('/collections/items') and name in ('naming', 'multiMode'):
-                    self.assertEqual(value['implementation'], 'implemented')
-                else:
-                    self.assertEqual((value['assessment'], value['implementation'], value['review'], value['qualification']),
-                                     ('unassessed', 'unknown', 'not-reviewed', 'not-qualified'))
+            for value in records(self.result, row).values():
+                self.assertEqual((value['assessment'], value['implementation'], value['review'], value['qualification']),
+                                 ('unassessed', 'unknown', 'not-reviewed', 'not-qualified'))
         graphs = inventory.item_key('blender', 'schemaxis.blender.production/1',
                                     unit('/properties/production/properties/materialGraphs/items'))
         self.assertEqual(self.items[graphs]['parent'], parent['key'])
@@ -580,130 +427,14 @@ class NestedUnits(FullInventory):
         self.assertEqual(len(variants), 1)
         self.assertTrue(variants[0]['parent'].endswith('materialGraphs~1items~1properties~1nodes~1items'))
 
-    def test_each_nested_status_has_a_declared_policy_or_explicit_disposition(self):
+    def test_every_nested_unit_is_unassessed_in_all_four_dimensions(self):
         nested = [row for row in self.result['items'] if row['kind'] in inventory.NESTED]
         self.assertEqual(len(nested), self.result['counts']['nestedUnits'])
-        entries = inventory.load_ledger(ROOT)['entries']
-        schemas = {}
-        def declared_authoring(row):
-            address = row['anchors'][0]
-            local = row.get('guides', {}).get(address, {}).get('authoring')
-            if local:
-                return local
-            provider, version = row['adaptor'], row['route']
-            if version not in schemas:
-                binding = registry.metadata(provider)['routes'][version]['schema']
-                schemas[version] = dict(fields(registry.binding(binding)()))
-            target = schemas[version][address].get('$ref', '').removeprefix('#')
-            guide = studio_guidance.load(provider)['routes'][version]['fields'].get(target, {})
-            return guide.get('authoring', {})
         for row in nested:
             self.assertIn(row['parent'], self.items)
             for name, value in records(self.result, row).items():
-                if row['key'] in SHOTCUT_LOCAL and name == 'renaming':
-                    self.assertEqual((value['assessment'], value['implementation'], value['qualification']),
-                                     ('assessed', 'partial', 'not-qualified'))
-                    continue
-                if value['assessment'] == 'assessed':
-                    entry = entries[row['key']][name]
-                    self.assertEqual(entry['routes'], [row['route']])
-                    self.assertTrue(entry.get('evidence'))
-                    continue
-                if value['implementation'] == 'implemented' and name in ('naming', 'multiMode'):
-                    self.assertIn(name, declared_authoring(row), row['key'])
-                    self.assertRegex(row['anchors'][0], r'/items(?:/(?:oneOf|anyOf)/[0-9]+)?$')
-                    self.assertEqual(value['assessment'], 'derived')
-                    continue
-                if name == 'naming' and value['basis'] in ('declared unnamed member', 'shared naming location',
-                                                           'schema has no member Name field',
-                                                           'validator copy of projected member'):
-                    self.assertEqual((value['assessment'], value['implementation']), ('derived', 'not-applicable'))
-                    continue
-                if name == 'multiMode' and value['basis'] == 'Declared member applicability':
-                    self.assertEqual(value['assessment'], 'derived')
-                    self.assertIn(value['implementation'], ('not-applicable', 'not-implemented'))
-                    continue
-                if name == 'multiMode' and value['basis'] == 'declared nested collection maxItems':
-                    provider, version, _, _ = inventory.split_key(row['key'])
-                    route = registry.metadata(provider)['routes'][version]
-                    schema = registry.binding(route['schema'])()
-                    container = dict(inventory.fields(schema))[row['anchors'][0][:-len('/items')]]
-                    self.assertEqual((container['type'], container['maxItems']), ('array', 1))
-                    self.assertEqual(value['implementation'], 'not-applicable')
-                    continue
-                if name == 'multiMode' and value['basis'] in (
-                        'declared alternative for one property', 'declared document alternative'):
-                    self.assertEqual(row['kind'], 'nested-variant')
-                    prefix = '/properties/[^/]+' if value['basis'].endswith('one property') else '^'
-                    self.assertRegex(row['anchors'][0], prefix + r'(?:/(?:oneOf|anyOf)/[0-9]+)+$')
-                    self.assertEqual((value['assessment'], value['implementation']),
-                                     ('derived', 'not-applicable'))
-                    continue
-                if name == 'multiMode' and value['basis'] in ('Blender graph requires exactly one output',
-                                                             'Blender graph node has no configurable settings'):
-                    self.assertEqual((row['adaptor'], row['kind'], value['implementation']),
-                                     ('blender', 'nested-variant', 'not-applicable'))
-                    continue
-                if name == 'multiMode' and value['basis'] in ('Blender animation or constraint ownership',
-                                                             'Blender member of a compound value'):
-                    self.assertEqual(row['adaptor'], 'blender')
-                    self.assertIn(value['classification'], ('conditional', 'collection'))
-                    continue
-                if name == 'multiMode' and value['basis'] in (
-                        'ordered Blender mesh edit stages', 'ordered Blender channel keyframes'):
-                    self.assertEqual(row['adaptor'], 'blender')
-                    pattern = (r'/meshEdits/items/properties/steps/items(?:/oneOf/\d+)?$'
-                               if value['classification'] == 'sequential' else r'/properties/keys/items$')
-                    self.assertRegex(row['anchors'][0], pattern)
-                    self.assertEqual(value['implementation'], 'not-applicable')
-                    continue
-                if name == 'multiMode' and value['basis'] in ('pipeline input reference', 'literal or runtime value grammar',
-                                                             'FreeCAD affine binding grammar', 'FreeCAD compound geometry settings',
-                                                             'duplicate operation schema member', 'closed anonymous member',
-                                                             'validator copy of projected member'):
-                    self.assertEqual((value['assessment'], value['implementation']), ('derived', 'not-applicable'))
-                    continue
-                if name == 'multiMode' and value['basis'] == 'adaptor collection semantics':
-                    state = 'not-implemented' if value['classification'] == 'conditional' else 'not-applicable'
-                    self.assertEqual((value['assessment'], value['implementation']), ('derived', state))
-                    continue
-                if name == 'multiMode' and value['basis'] == 'discriminated collection member':
-                    self.assertEqual((row['kind'], value['implementation'], value['classification']),
-                                     ('nested-member', 'not-applicable', 'collection'))
-                    self.assertTrue(row['anchors'][0].endswith('/items'))
-                    continue
-                if name == 'multiMode' and value['basis'] == 'literal scalar collection member':
-                    self.assertEqual(row['kind'], 'nested-member')
-                    self.assertTrue(row['anchors'][0].endswith('/items'))
-                    self.assertEqual((value['assessment'], value['implementation'], value['classification']),
-                                     ('derived', 'not-applicable', 'collection'))
-                    continue
                 self.assertEqual(value['assessment'], 'unassessed', row['key'] + ' ' + name)
                 self.assertEqual(value['implementation'], 'unknown', row['key'] + ' ' + name)
-
-    def test_dynamic_scalar_collection_members_are_values(self):
-        key = 'paraview/schemaxis~11/entity:' + inventory.escape(
-            '/$defs/options-clip/properties/origin/anyOf/0/items')
-        row = self.items[key]
-        status = records(self.result, row)['multiMode']
-        self.assertEqual((status['basis'], status['implementation'], status['classification']),
-                         ('literal scalar collection member', 'not-applicable', 'collection'))
-        self.assertEqual(records(self.result, row)['subset']['assessment'], 'unassessed')
-
-    def test_shotcut_policy_projects_local_target_and_consumer(self):
-        surfaces = {row['key']: row for row in self.result['surfaces']}
-        self.assertNotIn('identityReferences', self.items[SHOTCUT_OWNER])
-        for key, (role, address) in SHOTCUT_LOCAL.items():
-            row = self.items[key]
-            self.assertEqual(row['parent'], SHOTCUT_OWNER)
-            surface = surfaces[key + address]
-            self.assertEqual(surface['kind'], 'identity' if role == 'target' else 'reference')
-            semantics = row['identityReferences']['asset']
-            self.assertEqual(surface['identityReferences']['asset'], semantics)
-            self.assertEqual((semantics['domain'], semantics['role'], semantics['owner']),
-                             ('owner-local', role, SHOTCUT_OWNER))
-            self.assertNotIn('ports', semantics)
-            self.assertNotIn('port', surface)
 
     def authoring(self, key):
         return self.result['authoringSets'][self.items[key]['authoring']]
@@ -714,15 +445,13 @@ class NestedUnits(FullInventory):
         self.assertEqual((extract['studioAdd'], extract['quickRows'], extract['batch']), ('projected',) * 3)
         slice_ = surfaces('paraview/schemaxis~11/operation:slice')
         self.assertEqual((slice_['studioAdd'], slice_['quickRows'], slice_['batch']),
-                         ('projected', 'projected', 'not-projected'))
+                         ('projected', 'not-projected', 'not-projected'))
         nested = next(row['key'] for row in self.result['items'] if row['kind'] == 'nested-member')
         self.assertEqual(surfaces(nested)['studioAdd'], 'not-projected')
         for row in self.result['items']:
             values = surfaces(row['key'])
             self.assertEqual(set(values), set(inventory.AUTHORING_SURFACES))
-            nested_settings = (row['kind'] in (*inventory.NESTED, 'operation-writer', 'hook-item') and values['quickRows'] == 'projected')
-            self.assertEqual(values['studioEdit'], 'projected' if nested_settings else 'unassessed', row['key'])
-            for name in ('studioProperties', 'core', 'cli', 'console', 'ai'):
+            for name in ('studioEdit', 'studioProperties', 'core', 'cli', 'console', 'ai'):
                 self.assertEqual(values[name], 'unassessed', row['key'] + ' ' + name)
 
 
@@ -1054,13 +783,9 @@ class NativeCommands(unittest.TestCase):
             self.assertEqual(row['projection'], 'schema-enumerated')
             self.assertTrue(row['command']['native'])
             self.assertTrue(row['evidence'])
-            for name, value in records(self.result, row).items():
-                if name == 'multiMode':
-                    self.assertEqual((value['implementation'], value['classification']),
-                                     ('not-applicable', 'sequential'))
-                else:
-                    self.assertEqual((value['assessment'], value['implementation'], value['review'], value['qualification']),
-                                     ('unassessed', 'unknown', 'not-reviewed', 'not-qualified'))
+            for value in records(self.result, row).values():
+                self.assertEqual((value['assessment'], value['implementation'], value['review'], value['qualification']),
+                                 ('unassessed', 'unknown', 'not-reviewed', 'not-qualified'))
         self.assertIn('paraview/schemaxis~11/command:pvFidesReader:PrepareNextStep', rows)
         self.assertFalse([gap for gap in self.result['gaps'] if gap['code'].startswith('command-')])
 
@@ -1171,28 +896,11 @@ class Ledger(unittest.TestCase):
         self.assertEqual(older['implementation'], 'not-implemented')
 
     def test_entry_points_accept_only_their_credited_routes(self):
-        """Each credited record's route is its evidence scope, exercised on its own operation.
-
-        The mapping is closed: a new rename credit needs its own fixture. It does not
-        claim the generic preview cannot serve another record's route.
-        """
-        from schemaxis.storage import digest
-        missing_csv = '/nonexistent-schemaxis-ledger/data.csv'
-        typed = [{'name': 'Label', 'kind': 'text'}, {'name': 'Mass', 'kind': 'number'}]
-        rename_fixtures = {
-            'paraview/schemaxis~11/operation:extractBlock': ('schemaxis/1', {}, False),
-            'calc/schemaxis.calc~11/operation:fromRows': (
-                'schemaxis.calc/1', {'options': {'columns': ['x'], 'rows': [[1], [2]]}}, True),
-            'calc/schemaxis.calc~11/operation:readCSV': ('schemaxis.calc/1', {'options': {'file': missing_csv}}, True),
-            'calc/schemaxis.calc~11/operation:fromTypedRows': (
-                'schemaxis.calc/1', {'options': {'columns': typed, 'rows': [['a', 1], ['b', 2]]}}, True),
-            'calc/schemaxis.calc~11/operation:readTypedCSV': (
-                'schemaxis.calc/1', {'options': {'file': missing_csv, 'columns': typed}}, True)}
         documents = {workflow_design.VERSION_2: workflow_design.create(example()),
                      workflow_design.VERSION: {'version': workflow_design.VERSION, 'workflow': example(),
                                                'connections': [], 'controllers': {}},
                      'schemaxis.workflow/1': example()}
-        renamed_keys, design_credited = set(), 0
+        credited = 0
         for key, entry in inventory.load_ledger(ROOT)['entries'].items():
             for value in entry.values():
                 if not isinstance(value, dict) or 'entryPoint' not in value:
@@ -1200,42 +908,15 @@ class Ledger(unittest.TestCase):
                 module, _, name = value['entryPoint'].partition(':')
                 function = getattr(importlib.import_module(module), name)
                 if value['entryPoint'] == 'schemaxis.identity_rename:rename_identity':
-                    if key in SHOTCUT_LOCAL:
-                        from test_shotcut_local_identity import ROUTE, TARGET, timeline
-                        candidate = timeline()
-                        result = function(candidate, TARGET, 'Opening-1', digest(candidate))
-                        self.assertEqual(candidate, timeline())
-                        self.assertEqual(result['input'], timeline('Opening-1'))
-                        self.assertEqual(value['routes'], [ROUTE])
-                        self.assertEqual(value['implementation'], 'partial')
-                        self.assertEqual(value['qualification'], 'not-qualified')
-                        self.assertEqual(result['identityChanges'][0]['route'], ROUTE)
-                        renamed_keys.add(key)
-                        continue
-                    self.assertIn(key, rename_fixtures)
-                    route, node, plans = rename_fixtures[key]
-                    self.assertEqual(value['routes'], [route])
-                    self.assertEqual(value['implementation'], 'partial')
-                    self.assertEqual(value['qualification'], 'not-qualified')
-                    operation = key.rsplit('operation:', 1)[1]
-                    document = {'version': route, 'nodes': [{'id': 'A', 'filter': operation, **copy.deepcopy(node)}]}
-                    before = copy.deepcopy(document)
-                    with self.subTest(key=key):
-                        result = function(document, '/nodes/0/id', 'B', digest(document))
-                        self.assertEqual(before, document)
-                        expected = copy.deepcopy(document)
-                        expected['nodes'][0]['id'] = 'B'
-                        self.assertEqual(expected, result['input'])
-                        self.assertEqual(['/nodes/0/id'], result['changedPointers'])
-                        self.assertEqual(route, result['identityChanges'][0]['route'])
-                        if plans:
-                            with patch('schemaxis.adaptors.calc.adaptor.source_bytes',
-                                       side_effect=AssertionError('CSV source was read')):
-                                original, renamed = registry.plan(document), registry.plan(result['input'])
-                            self.assertEqual(('B', operation), (renamed['nodes'][0]['id'], renamed['nodes'][0]['filter']))
-                            renamed['nodes'][0]['id'] = 'A'
-                            self.assertEqual(original, renamed)
-                    renamed_keys.add(key)
+                    from schemaxis.storage import digest
+                    document = {'version': 'schemaxis/1', 'nodes': [{'id': 'A', 'filter': 'extractBlock'}]}
+                    self.assertEqual(value['routes'], ['schemaxis/1'])
+                    self.assertEqual(function(document, '/nodes/0/id', 'B', digest(document))['input']['nodes'][0]['id'], 'B')
+                    unsupported = {'version': 'schemaxis.gmsh/1', 'nodes': [{'id': 'A', 'operation': 'point'}]}
+                    with self.assertRaises(SchemaxisError) as caught:
+                        function(unsupported, '/nodes/0/id', 'B', digest(unsupported))
+                    self.assertEqual(caught.exception.fault.code, 'UNSUPPORTED_IDENTITY')
+                    credited += 1
                     continue
                 self.assertEqual(value['entryPoint'], 'schemaxis.workflow_design:rename_operation')
                 for route, document in documents.items():
@@ -1243,20 +924,12 @@ class Ledger(unittest.TestCase):
                         if route in value['routes']:
                             renamed = function(document, 'samples', 'source')
                             self.assertEqual(renamed['workflow']['operations'][0]['id'], 'source')
-                            design_credited += 1
+                            credited += 1
                         else:
                             with self.assertRaises(SchemaxisError) as caught:
                                 function(document, 'samples', 'source')
                             self.assertEqual(caught.exception.fault.code, 'UNSUPPORTED_VERSION')
-        self.assertEqual(set(rename_fixtures) | set(SHOTCUT_LOCAL), renamed_keys)
-        self.assertEqual(1, design_credited)
-        unsupported = {'version': 'schemaxis.gmsh/1', 'nodes': [{'id': 'A', 'operation': 'point'}]}
-        before = copy.deepcopy(unsupported)
-        from schemaxis.identity_rename import rename_identity
-        with self.assertRaises(SchemaxisError) as caught:
-            rename_identity(unsupported, '/nodes/0/id', 'B', digest(unsupported))
-        self.assertEqual(caught.exception.fault.code, 'UNSUPPORTED_IDENTITY')
-        self.assertEqual(before, unsupported)
+        self.assertEqual(credited, 2)
 
 
 class ExternalPlugins(unittest.TestCase):

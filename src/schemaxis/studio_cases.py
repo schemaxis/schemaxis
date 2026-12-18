@@ -155,7 +155,8 @@ class StudioCases:
                 fail('UNKNOWN_JOB', 'there is no case with this job identity', '$.job')
             if snapshot.get('status') != 'succeeded':
                 fail('INCOMPLETE_EXECUTION', 'outputs become available after the workflow verifies', '$.job')
-            workflow.verify(record['directory'])
+            with self.app.session.native_libraries():
+                workflow.verify(record['directory'])
             outputs = snapshot['result']['outputs']
             for item in outputs:
                 if _sha256(Path(item['path'])) != item['sha256']:
@@ -201,7 +202,7 @@ class StudioCases:
                 fail('RUNNER_CANCELLED', 'case was cancelled before execution')
             directory.parent.mkdir(parents=True, exist_ok=True)
             from .module_runtime import runtime
-            with runtime(prepared['document']):
+            with self.app.session.native_libraries(), runtime(prepared['document'], configured=locations):
                 workflow.execute(prepared['document'], directory, locations=locations)
                 verification = workflow.verify(directory)
             if verification.get('verified') is not True:

@@ -5,7 +5,7 @@
 //        click(x, y), hover(x, y), leave(), fit(), view(name), toggleProjection(), step(direction),
 //        referenceSelected(), clearSelection()}
 
-import {orbitCamera, panCamera, walkStep, zoomCamera} from './camera.mjs';
+import {orbitCamera, panCamera, rollCamera, walkStep, zoomCamera} from './camera.mjs';
 
 const WALK_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
 const VIEW_KEYS = {'0': 'iso', '1': '+x', '2': '-x', '3': '+y', '4': '-y', '5': '+z', '6': '-z'};
@@ -38,7 +38,7 @@ export function attachNavigation(canvas, host) {
     canvas.focus({preventScroll: true});
     canvas.setPointerCapture(event.pointerId);
     drag = {id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
-      pan: event.shiftKey || event.button !== 0, moved: false};
+      pan: event.shiftKey || event.button !== 0, roll: event.altKey && event.button === 0, moved: false};
   });
   listen(canvas, 'pointermove', (event) => {
     if (!drag) {
@@ -53,9 +53,17 @@ export function attachNavigation(canvas, host) {
     }
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
+    const old = {x: drag.x, y: drag.y};
     drag.x = event.clientX;
     drag.y = event.clientY;
     if (drag.moved) {
+      if (drag.roll) {
+        const rect = canvas.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        const angle = Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(old.y - y, old.x - x);
+        if (Math.hypot(old.x - x, old.y - y) > 3) update(camera => rollCamera(camera, angle));
+        return;
+      }
       const pan = drag.pan;
       update((camera) => (pan
         ? panCamera(camera, dx, dy, canvas.clientHeight)
@@ -69,7 +77,7 @@ export function attachNavigation(canvas, host) {
     }
     drag = null;
     canvas.releasePointerCapture(event.pointerId);
-    if (!current.moved && !current.pan) {
+    if (!current.moved && !current.pan && !current.roll) {
       host.click(event.clientX, event.clientY);
     }
   });
@@ -121,6 +129,8 @@ export function attachNavigation(canvas, host) {
       host.setCamera(event.shiftKey
         ? panCamera(host.getCamera(), x * 24, y * 24, canvas.clientHeight)
         : orbitCamera(host.getCamera(), x * 0.12, y * 0.12));
+    } else if (key === ',' || key === '.') {
+      host.setCamera(rollCamera(host.getCamera(), (key === '.' ? 1 : -1) * Math.PI / 12));
     } else if (key === '+' || key === '=' || key === '-') {
       host.setCamera(zoomCamera(host.getCamera(), key === '-' ? 1.15 : 1 / 1.15, 0, 0, host.aspect()));
     } else if (key === 'f' || key === 'F') {

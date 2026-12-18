@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from schemaxis.__main__ import project_version
 from schemaxis.app_modules import ModuleManager, manifest
 from schemaxis.container_executor import EngineResult, IsolationLimits
 from schemaxis.core.faults import SchemaxisError
@@ -18,7 +19,7 @@ IMAGE_ID = 'sha256:'+'b'*64
 
 def module(identity='sympy'):
     return {'version': 'schemaxis.app-module/1', 'id': identity, 'provider': 'sympy',
-            'applicationVersion': '1.14.0', 'coreVersion': '0.4.0', 'image': IMAGE,
+            'applicationVersion': '1.14.0', 'coreVersion': project_version(), 'image': IMAGE,
             'platform': 'linux/amd64', 'routes': ['schemaxis.sympy/1'],
             'qualification': 'explicit-engine-double', 'limits': asdict(IsolationLimits()),
             'inputFiles': {'schemaxis.sympy/1': []}}

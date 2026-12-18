@@ -13,6 +13,7 @@ import threading
 import time
 from schemaxis.core.runners import RunReport
 from schemaxis.artifacts import atomic_json
+from schemaxis.configuration import native_environment
 from schemaxis.errors import fail
 
 _local = threading.local()
@@ -63,6 +64,24 @@ def remaining_timeout(default=300, *, use_parent_budget=False):
     if remaining <= 0:
         fail('RUNNER_TIMED_OUT', 'execution and verification exhausted the timeout')
     return remaining
+
+
+def resources():
+    """Current workflow allocation. An empty mapping leaves native defaults in effect."""
+    current = getattr(_local, 'value', None)
+    return dict(current[0]) if current else {}
+
+
+def thread_environment(provider, allocation):
+    """Use the same native thread limits for isolated and resident applications."""
+    if not allocation:
+        return {}
+    from .adaptors.registry import ADAPTORS
+    threads = str(allocation.get('threads', 1))
+    values = dict(OMP_NUM_THREADS=threads, OPENBLAS_NUM_THREADS=threads, MKL_NUM_THREADS=threads,
+                  SCHEMAXIS_EXPECTED_RANKS=str(allocation.get('ranks', 1)))
+    values.update({key: threads for key in ADAPTORS.get(provider, {}).get('threadEnvironment', [])})
+    return values
 
 
 def cancellation_token():
@@ -169,14 +188,8 @@ class SubprocessRunner:
             if not capabilities.get('mpi') and 'mpi' not in capabilities.get('modes', []):
                 fail('UNSUPPORTED_EXECUTION', 'adaptor does not support MPI')
             command = [resources['mpiexec'], '-n', str(ranks), *command]
-        environment = dict(os.environ, **(self.environment or {}))
-        if resources:
-            threads = str(resources.get('threads', 1))
-            environment.update(OMP_NUM_THREADS=threads, OPENBLAS_NUM_THREADS=threads,
-                               MKL_NUM_THREADS=threads,
-                               SCHEMAXIS_EXPECTED_RANKS=str(ranks))
-            from .adaptors.registry import ADAPTORS
-            environment.update({key: threads for key in ADAPTORS.get(self.interpreter.kind, {}).get('threadEnvironment', [])})
+        environment = native_environment(self.interpreter.kind, overrides=self.environment)
+        environment.update(thread_environment(self.interpreter.kind, resources))
         started = time.monotonic()
         fault = None
         peak = group_peak = 0

@@ -619,11 +619,12 @@ def _mark_verification_failed(directory, error, key='verificationFault'):
 
 def execute(document, directory, route, native_run, native_verify, native_plan, *, timeout=300,
             workflow=False, resume=False, **options):
-    from .configuration import location_context
+    from .configuration import location_context, native_provider
     from .artifact_names import run_scope
     from .core.faults import SchemaxisError
     from .dispatch import execution_deadline
     locations = {}
+    provider = None
     if not workflow:
         from .adaptors import registry
         try:
@@ -641,7 +642,7 @@ def execute(document, directory, route, native_run, native_verify, native_plan, 
     # An invalid budget is reported by the adaptor's own validation, preserving
     # its established fault code; only a valid budget opens a deadline scope.
     valid = type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
-    with location_context(locations), run_scope(directory):
+    with location_context(locations), run_scope(directory), native_provider(provider):
         if not valid:
             return _execute(document, directory, route, native_run, native_verify, native_plan,
                             timeout=timeout, workflow=workflow, resume=resume, **options)

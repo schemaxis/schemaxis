@@ -28,7 +28,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import execution_deadline, remaining_timeout
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.infozip/1'
 OPERATIONS = ('bundle',)
@@ -374,11 +376,10 @@ def runtime(executable=None):
     return {'infozip': value}
 
 
-def launcher(stage, names, command, limit, workdir):
+def launcher(stage, names, command, limit, workdir, *, library_aware=False):
     """Fixed trusted launcher: resource caps, bounded input binding, process record, explicit minimal environment, then exec.
 
-    The Python launcher inherits its caller's environment; only ``NATIVE_ENVIRONMENT`` reaches the native zip, so ZIPOPT,
-    UNZIPOPT, HOME and TMPDIR are never passed. ``<stage>-process.json`` records this process id, which execve keeps for
+    The native zip uses ``NATIVE_ENVIRONMENT`` and an optional configured library search path. ``<stage>-process.json`` records this process id, which execve keeps for
     the native zip, and the argument array immediately before the exec.
     """
     return ('import hashlib,json,os,stat,resource\nfrom pathlib import Path\n'
@@ -397,7 +398,8 @@ def launcher(stage, names, command, limit, workdir):
             + '    bindings[name]=hashlib.sha256(data).hexdigest()\n'
             + 'Path(root,%r).write_text(json.dumps(bindings,sort_keys=True))\n' % (stage + '-inputs.json')
             + 'Path(root,%r).write_text(json.dumps({"pid":os.getpid(),"argv":command},sort_keys=True))\n' % (stage + '-process.json')
-            + 'os.execve(command[0],command,%r)\n' % NATIVE_ENVIRONMENT)
+            + 'os.execve(command[0],command,' + isolated_environment_source(repr(NATIVE_ENVIRONMENT), library_aware=library_aware)
+            + ')\n')
 
 
 def stage_commands(zip_path, names, total):
@@ -410,9 +412,9 @@ def launch(directory, stage, command, names, limit, workdir):
     """One native stage through the shared cancellable runner; every launch consults the cumulative budget."""
     directory = Path(directory)
     path = directory / (stage + '-launcher.py')
-    path.write_text(launcher(stage, names, command, limit, workdir))
+    write_isolated_launcher(path, launcher, stage, names, command, limit, workdir)
     try:
-        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'})
+        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'}, isolated=True)
     except SchemaxisError as error:
         if error.fault.code != 'RUNNER_FAILED':
             raise
@@ -651,7 +653,7 @@ def check_recipe(directory, stage, command, bound, limit, workdir, held):
             or native[0] != interpreter or Path(native[1]).name != stage + '-launcher.py'
             or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0):
         fail('VERIFICATION_FAILED', 'native command or completion record differs', stage)
-    if bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode() != launcher(stage, bound, command, limit, workdir):
+    if not matches_isolated_launcher(bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode(), launcher, stage, bound, command, limit, workdir):
         fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
     if not same_json(read_json(directory, stage + '-inputs.json'), {name: digest(directory, (PACK + '/' + name) if workdir else name, held=held) for name in bound}):
         fail('VERIFICATION_FAILED', 'native input binding differs', stage)

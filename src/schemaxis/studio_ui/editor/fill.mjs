@@ -1,5 +1,6 @@
 // Copyright (C) 2026 David L. F. Gaden.
 import {spatialInput, spatialField, expressionValue, reportSpatialFault} from './spatial-input.mjs';
+import {expressionTools, expressionType} from './expression-editor.mjs';
 import {yamlRender} from './yaml-parse.mjs';
 // Fill mode is a small editor controller. Markers stay ordinary, durable JSON.
 import {h, mount} from '../lib/dom.mjs';
@@ -177,7 +178,12 @@ export function createFillMode(core, options = {}) {
     const modeHelp = h('p', {class: 'sx-fill-help'});
     message = h('div', {class: 'sx-fill-message', role: 'status', 'aria-live': 'polite'});
     acceptButton = h('button', {type: 'button', class: 'button small primary', onClick: () => accept(1)}, 'Accept');
-    const body = h('div', {class: 'sx-fill-body'}, input);
+    const getExpressionCatalogue = core.state.options.getExpressionCatalogue;
+    const expressionCatalogue = getExpressionCatalogue && (() => getExpressionCatalogue(pointer));
+    const expected = expressionType(marker.field);
+    const literal = spatialField(marker.field) && expressionCatalogue
+      ? expressionTools({input, label: marker.field.label || 'Value', expected, catalogue: expressionCatalogue}) : input;
+    const body = h('div', {class: 'sx-fill-body'}, literal);
     const helpNodes = context.schema ? schemasAt(context.schema, context.value, context.pointer, {editing: true}) : [];
     const guide = helpNodes.find(node => node['x-studio-guide']?.binding)?.['x-studio-guide'];
     const description = marker.field.description || helpNodes.find(node => node.description)?.description;
@@ -199,10 +205,10 @@ export function createFillMode(core, options = {}) {
     mode.addEventListener('change', () => {
       modeHelp.textContent = VALUE_LABELS[mode.value]?.[1] || '';
       if (mode.value === 'literal') {
-        body.replaceChildren(input);
+        body.replaceChildren(literal);
       } else {
         expressions = createExpressionForm({schema: context.schema, value: context.value,
-          pointer: context.pointer, kind: mode.value, catalogue, onChange: changed});
+          pointer: context.pointer, kind: mode.value, catalogue, expressionCatalogue, expected, onChange: changed});
         body.replaceChildren(expressions.element);
       }
       dirty = true;

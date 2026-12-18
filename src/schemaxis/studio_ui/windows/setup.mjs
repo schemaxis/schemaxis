@@ -3,6 +3,19 @@
 import {h, icon, mount} from '../lib/dom.mjs';
 import {avatar, identity} from '../shell/providers.mjs';
 
+function releaseRow(release) {
+  const mode = release.mode === 'mpi' ? 'MPI' : release.mode;
+  return h('li', {}, `${release.version} ${mode} · ${release.status}. ${release.reason}`);
+}
+
+function runtimeReleases(compatibility) {
+  return h('details', {class: 'secondary-text'},
+    h('summary', {}, 'Release and execution compatibility'),
+    h('ul', {}, compatibility.releases.map(releaseRow)),
+    h('p', {}, compatibility.scope),
+    h('p', {}, `MPI pipeline operations: ${compatibility.mpiOperations.join(', ')}. ${compatibility.mpi}`));
+}
+
 export const setupWindow = {
   type: 'setup', title: 'Application Setup', icon: 'gear', singleton: true, roles: ['admin'],
   create(ctx) {
@@ -79,31 +92,43 @@ export const setupWindow = {
     };
     const render = () => {
       mount(list, applications.map((item) => {
+        const name = identity(item.provider).name;
+        const readOnly = ctx.role() !== 'admin';
         const path = h('input', {class: 'input mono', value: item.location || '',
           placeholder: item.locationKind === 'roots' ? 'Absolute installation root' : 'Absolute executable path',
-          'aria-label': `${identity(item.provider).name} location`, disabled: ctx.role() !== 'admin'});
-        const save = h('button', {class: 'button small', disabled: ctx.role() !== 'admin', onClick: async () => {
+          'aria-label': `${name} location`, disabled: readOnly});
+        const libraries = Array.isArray(item.libraryDirectories) ? h('textarea', {class: 'input mono',
+          id: `setup-libraries-${item.provider}`, rows: 2, value: item.libraryDirectories.join('\n'),
+          'aria-label': `${name} library directories`, disabled: readOnly}) : null;
+        const save = h('button', {class: 'button small', disabled: readOnly, onClick: async () => {
           save.disabled = true;
           try {
             const data = await ctx.api.post('/api/setup', {action: 'configure', provider: item.provider,
-              location: path.value, role: ctx.role()});
+              location: path.value, role: ctx.role(), ...(libraries ? {
+                libraryDirectories: libraries.value.split('\n').map(directory => directory.trim()).filter(Boolean),
+              } : {})});
             applications = data.applications;
             await ctx.refresh();
             render();
-            ctx.notify.ok(`${identity(item.provider).name} configured`, {
-              body: 'The location is saved in this workspace. Preview or run a case to verify native operation.',
+            ctx.notify.ok(`${name} configured`, {
+              body: 'Application settings are saved in this workspace.',
             });
           } catch (error) {
-            ctx.notify.error(error, {title: 'Application location was not saved'});
+            ctx.notify.error(error, {title: 'Could not save application settings'});
           } finally { save.disabled = ctx.role() !== 'admin'; }
-        }}, 'Save location');
+        }}, libraries ? 'Save application settings' : 'Save location');
         return h('section', {class: 'card setup-application'},
           h('div', {class: 'setup-identity'}, avatar(item.provider),
-            h('div', {class: 'grow'}, h('strong', {}, identity(item.provider).name),
+            h('div', {class: 'grow'}, h('strong', {}, name),
               h('div', {class: 'secondary-text'}, item.locationKind === 'roots' ? 'Installation root' : 'Executable')),
             h('span', {class: `badge ${item.available ? 'ok' : 'warn'}`},
               item.available ? 'Located' : item.location ? 'Unavailable' : 'Not configured')),
-          h('div', {class: 'setup-path'}, path, save));
+          h('div', {class: 'setup-path'}, path, save),
+          item.runtimeReleases ? runtimeReleases(item.runtimeReleases) : null,
+          libraries ? h('details', {open: item.libraryDirectories.length > 0},
+            h('summary', {}, 'Library directories'),
+            h('div', {class: 'field'}, libraries,
+              h('div', {class: 'hint'}, 'Enter one absolute directory per line. Changes apply when the application starts.'))) : null);
       }));
     };
     const load = async () => {

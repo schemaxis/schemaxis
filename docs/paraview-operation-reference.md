@@ -1169,7 +1169,7 @@ Native constructor: `Contour`. Identity: `curated binding`. Role: `pipeline`. Ou
 
 | Key | Meaning / native assignment | Type and constraints | Default / required | Example value |
 | --- | --- | --- | --- | --- |
-| `field` | Select the association and scalar array whose level surfaces will be extracted. Point scalars are the usual input; convert cell arrays when required. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["REPLACE_WITH_VALUE","REPLACE_WITH_VALUE"]` |
+| `field` | Select the association and scalar array whose level surfaces will be extracted. Point scalars are the usual input; convert cell arrays when required. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["POINTS","p"]` |
 | `values` | One or more scalar levels to extract. Choose values within the actual input range and in that field’s units. | `{"type":"array","items":{"type":"number"},"minItems":1}` | `required` | `[1]` |
 | `normals` | If this property is set to 1, a scalar array containing a normal value at each point in the isosurface or isoline will be created by the contour filter; otherwise an array of normals will not be computed. This operation is fairly expensive both in terms of computation time and memory required, so if the output dataset produced by the contour filter will be processed by filters that modify the dataset's topology or geometry, it may be wise to set the value of this property to 0. Select whether to compute normals. | `{"type":"boolean"}` | `true` | `true` |
 | `gradients` | If this property is set to 1, a scalar array containing a gradient value at each point in the isosurface or isoline will be created by this filter; otherwise an array of gradients will not be computed. This operation is fairly expensive both in terms of computation time and memory required, so if the output dataset produced by the contour filter will be processed by filters that modify the dataset's topology or geometry, it may be wise to set the value of this property to 0. Not that if ComputeNormals is set to 1, then gradients will have to be calculated, but they will only be stored in the output dataset if ComputeGradients is also set to 1. | `{"type":"boolean"}` | `false` | `false` |
@@ -1197,8 +1197,8 @@ Place in `nodes`. Data outputs may be selected by a scene; resource outputs must
   },
   "options": {
     "field": [
-      "REPLACE_WITH_VALUE",
-      "REPLACE_WITH_VALUE"
+      "POINTS",
+      "p"
     ],
     "values": [
       1
@@ -42405,7 +42405,7 @@ Native constructor: `StreamTracerWithCustomSource`. Identity: `curated binding`.
 
 | Key | Meaning / native assignment | Type and constraints | Default / required | Example value |
 | --- | --- | --- | --- | --- |
-| `vectors` | Two entries: the association token and the vector array name. For point-centred velocity U use ["POINTS", "U"]. Select a vector, not its scalar magnitude. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["REPLACE_WITH_VALUE","REPLACE_WITH_VALUE"]` |
+| `vectors` | Choose the three-component velocity variable on the flow input. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["POINTS","U"]` |
 | `direction` | FORWARD follows the vector orientation, BACKWARD goes against it, and BOTH traces from each seed in both directions. | `{"type":"enum","values":["FORWARD","BACKWARD","BOTH"]}` | `"FORWARD"` | `"FORWARD"` |
 | `maximumLength` | Upper limit on the arc length of each integrated trajectory. Integration may stop earlier at a dataset boundary, low speed or the step limit. | `{"type":"number","minimum":0,"exclusiveMinimum":true}` | `20` | `20` |
 | `maximumSteps` | Upper limit on integration steps for each streamline. Reaching this limit can truncate a trajectory before its maximum length. | `{"type":"integer","minimum":1}` | `2000` | `2000` |
@@ -42434,8 +42434,8 @@ Place in `nodes`. Data outputs may be selected by a scene; resource outputs must
   },
   "options": {
     "vectors": [
-      "REPLACE_WITH_VALUE",
-      "REPLACE_WITH_VALUE"
+      "POINTS",
+      "U"
     ]
   }
 }
@@ -42558,7 +42558,7 @@ Native constructor: `Threshold`. Identity: `curated binding`. Role: `pipeline`. 
 
 | Key | Meaning / native assignment | Type and constraints | Default / required | Example value |
 | --- | --- | --- | --- | --- |
-| `field` | Select the association and scalar array used to decide which cells are retained. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["REPLACE_WITH_VALUE","REPLACE_WITH_VALUE"]` |
+| `field` | Select the association and scalar array used to decide which cells are retained. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["CELLS","p"]` |
 | `lower` | The lower limit of the retained scalar interval. The lower limit must not exceed the upper limit. | `{"type":"number"}` | `required` | `1` |
 | `upper` | The upper limit of the retained scalar interval. The lower limit must not exceed the upper limit. | `{"type":"number"}` | `required` | `1` |
 
@@ -42598,8 +42598,8 @@ Place in `nodes`. Data outputs may be selected by a scene; resource outputs must
   },
   "options": {
     "field": [
-      "REPLACE_WITH_VALUE",
-      "REPLACE_WITH_VALUE"
+      "CELLS",
+      "p"
     ],
     "lower": 1,
     "upper": 1
@@ -42773,7 +42773,7 @@ Native constructor: `WarpByScalar`. Identity: `curated binding`. Role: `pipeline
 
 | Key | Meaning / native assignment | Type and constraints | Default / required | Example value |
 | --- | --- | --- | --- | --- |
-| `field` | Two entries naming the scalar that sets the displacement: the association token POINTS and the array name, e.g. ["POINTS", "height"]. Each point moves by scale times its value along the warp direction, so negative values move points the opposite way. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["REPLACE_WITH_VALUE","REPLACE_WITH_VALUE"]` |
+| `field` | Two entries naming the scalar that sets the displacement: the association token POINTS and the array name, e.g. ["POINTS", "height"]. Each point moves by scale times its value along the warp direction, so negative values move points the opposite way. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["POINTS","height"]` |
 | `scale` | The scalar value at a given point is multiplied by the value of this property to determine the magnitude of the change vector for that point. | `{"type":"number"}` | `1` | `1` |
 | `normal` | Direction along which points are displaced, as an axis token, a vector or an azimuth/elevation object; Schemaxis normalizes it to unit length. It applies to every point while useNormal is true, and when useNormal is false only if the input has no point normals. | `{"type":"union","title":"direction","summary":"An axis token, a vector, or an azimuth and elevation about an up axis","options":[{"type":"string","title":"axis token such as 'x+' or 'z-'"},{"type":"array","title":"vector [x, y, z]","items":{"type":"number"},"minItems":3,"maxItems":3},{"type":"object","title":"direction object","properties":{"axis":{"type":"string","summary":"Axis token such as 'x+'"},"azimuth":{"type":"number","minimum":-360,"maximum":360,"summary":"Degrees about the up axis from the reference axis"},"elevation":{"type":"number","minimum":-180,"maximum":180,"summary":"Degrees tilted from the plane perpendicular to up"},"vector":{"type":"array","title":"vector [x, y, z]","items":{"type":"number"},"minItems":3,"maxItems":3},"up":{"type":"union","title":"up direction","options":[{"type":"string","title":"axis token such as 'z+'"},{"type":"array","title":"vector [x, y, z]","items":{"type":"number"},"minItems":3,"maxItems":3}]}}}]}` | `[0,0,1]` | `[0,0,1]` |
 | `useNormal` | When true, every point moves along normal and any point normals in the input are ignored. Set it to false to displace a curved surface along its own point normals, e.g. a normal-displacement field on a hull; normal is then used only if the input has no point normals. | `{"type":"boolean"}` | `true` | `true` |
@@ -42817,8 +42817,8 @@ Place in `nodes`. Data outputs may be selected by a scene; resource outputs must
   },
   "options": {
     "field": [
-      "REPLACE_WITH_VALUE",
-      "REPLACE_WITH_VALUE"
+      "POINTS",
+      "height"
     ]
   }
 }
@@ -42846,7 +42846,7 @@ Native constructor: `WarpByVector`. Identity: `curated binding`. Role: `pipeline
 
 | Key | Meaning / native assignment | Type and constraints | Default / required | Example value |
 | --- | --- | --- | --- | --- |
-| `vectors` | Two entries naming the displacement vectors: the association token POINTS and the name of a three-component point array, e.g. ["POINTS", "displacement"]. Each point moves by scale times its vector. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["REPLACE_WITH_VALUE","REPLACE_WITH_VALUE"]` |
+| `vectors` | Two entries naming the displacement vectors: the association token POINTS and the name of a three-component point array, e.g. ["POINTS", "displacement"]. Each point moves by scale times its vector. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | `required` | `["POINTS","displacement"]` |
 | `scale` | Each component of the selected vector array will be multiplied by the value of this property before being used to compute new point coordinates. | `{"type":"number"}` | `1` | `1` |
 
 Cross-option checks:
@@ -42888,8 +42888,8 @@ Place in `nodes`. Data outputs may be selected by a scene; resource outputs must
   },
   "options": {
     "vectors": [
-      "REPLACE_WITH_VALUE",
-      "REPLACE_WITH_VALUE"
+      "POINTS",
+      "displacement"
     ]
   }
 }

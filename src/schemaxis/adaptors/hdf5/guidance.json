@@ -645,25 +645,6 @@
           ]
         },
         "/$defs/type/properties/fields/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/type",
-                "label": "Field type",
-                "style": "omit"
-              },
-              {
-                "path": "/units",
-                "label": "Units"
-              }
-            ],
-            "naming": {
-              "prefix": "field"
-            },
-            "multiMode": {
-              "rationale": "Each named field is stored independently in the compound datatype."
-            }
-          },
           "status": "reviewed",
           "explanation": "One named member of a compound (record) type.",
           "sources": [
@@ -1028,7 +1009,6 @@
           ]
         },
         "/$defs/data/properties/columns": {
-          "control": {"kind": "inspected-entries", "source": "/input", "field": "columns"},
           "status": "reviewed",
           "explanation": "CSV columns: one per compound field (in field order) or the columns of a [rows, columns] dataset.",
           "sources": [
@@ -1560,7 +1540,6 @@
           ]
         },
         "/$defs/dimension/properties/scales": {
-          "control": {"kind": "inspected-entries", "source": "/axis", "field": "scales", "sourcePointer": true},
           "status": "reviewed",
           "explanation": "Paths of one-dimensional scale datasets of exactly this axis length.",
           "sources": [
@@ -1575,19 +1554,6 @@
           ]
         },
         "/$defs/object": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/path",
-                "label": "HDF5 path"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Create additional objects of the same kind and with the same data and storage settings at independent HDF5 paths."
-            },
-            "identityField": false
-          },
           "status": "reviewed",
           "explanation": "A group, dataset or committed datatype to create, addressed by absolute path.",
           "sources": [
@@ -1693,29 +1659,6 @@
           ]
         },
         "/$defs/object/properties/attributes/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/type",
-                "label": "Value type",
-                "style": "omit"
-              },
-              {
-                "path": "/shape",
-                "label": "Shape"
-              },
-              {
-                "path": "/empty",
-                "label": "Null dataspace"
-              }
-            ],
-            "naming": {
-              "prefix": "attribute"
-            },
-            "multiMode": {
-              "rationale": "Each named attribute stores its own value on the selected HDF5 owner."
-            }
-          },
           "status": "reviewed",
           "explanation": "A small named value attached to a group, dataset or the file: units, calibration, provenance or flags.",
           "sources": [
@@ -1766,23 +1709,6 @@
           ]
         },
         "/$defs/link": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/path",
-                "label": "Link path"
-              },
-              {
-                "path": "/target",
-                "label": "Link target"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Create additional links of the same kind while retaining the external file for external links. The planner checks paths against all created objects and links."
-            },
-            "identityField": false
-          },
           "status": "reviewed",
           "explanation": "A link name pointing at another object: soft (path text), hard (same object) or external (object in another file).",
           "sources": [
@@ -1818,27 +1744,6 @@
           ]
         },
         "/$defs/input": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/path",
-                "label": "Input file",
-                "style": "lastSegment"
-              },
-              {
-                "path": "/format",
-                "label": "Format"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Declare independent captured inputs with distinct Names and a file format. Existing object data bindings remain unchanged."
-            },
-            "identityStyle": "label",
-            "naming": {
-              "prefix": "input"
-            }
-          },
           "status": "reviewed",
           "explanation": "A captured local file supplying dataset values: CSV with a header, a C-ordered .npy array or raw binary.",
           "sources": [
@@ -1922,31 +1827,6 @@
           "defaultMeaning": "comma"
         },
         "/$defs/dependency": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/path",
-                "label": "Dependency file",
-                "style": "lastSegment"
-              },
-              {
-                "path": "/role",
-                "label": "Role"
-              },
-              {
-                "path": "/name",
-                "label": "Retained filename"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Declare separately addressable file dependencies. The planner checks retained filenames, roles and references."
-            },
-            "identityStyle": "label",
-            "naming": {
-              "prefix": "dependency"
-            }
-          },
           "status": "reviewed",
           "explanation": "Another file the result needs or reads: virtual sources, external link targets, raw storage, copy sources. It is captured and published beside the result.",
           "sources": [
@@ -2086,29 +1966,6 @@
           ]
         },
         "/$defs/file/properties/attributes/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/type",
-                "label": "Value type",
-                "style": "omit"
-              },
-              {
-                "path": "/shape",
-                "label": "Shape"
-              },
-              {
-                "path": "/empty",
-                "label": "Null dataspace"
-              }
-            ],
-            "naming": {
-              "prefix": "attribute"
-            },
-            "multiMode": {
-              "rationale": "Each named attribute stores its own value on the selected HDF5 owner."
-            }
-          },
           "status": "reviewed",
           "explanation": "A small named value attached to a group, dataset or the file: units, calibration, provenance or flags.",
           "sources": [
@@ -2117,37 +1974,6 @@
           ]
         },
         "/$defs/extract": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/dataset",
-                "label": "Dataset",
-                "style": "lastSegment"
-              },
-              {
-                "path": "/format",
-                "label": "Format"
-              },
-              {
-                "path": "/selection",
-                "label": "Selection",
-                "style": "omit"
-              },
-              {
-                "path": "/fields",
-                "label": "Compound fields",
-                "style": "omit"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Publish independent selections under distinct output Names, retaining the selection settings from the starting extract."
-            },
-            "identityStyle": "label",
-            "naming": {
-              "prefix": "extract"
-            }
-          },
           "status": "reviewed",
           "explanation": "One selection to publish for other tools as CSV, NPY or JSON.",
           "sources": [
@@ -2177,9 +2003,8 @@
           "defaultMeaning": "all"
         },
         "/$defs/extract/properties/fields": {
-          "control": {"kind": "inspected-entries", "source": "/dataset", "field": "fields", "native": true, "sourcePointer": true},
           "status": "reviewed",
-          "explanation": "Compound fields to keep, in output order (CSV columns and JSON records follow this order). Studio loads field names from the selected dataset after the preceding edits, if any.",
+          "explanation": "Compound fields to keep, in output order (CSV columns and JSON records follow this order).",
           "sources": [
             "docs/hdf5.md#selections-and-extraction"
           ]
@@ -2224,31 +2049,6 @@
           ]
         },
         "/$defs/expectation": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/path",
-                "label": "HDF5 path",
-                "style": "lastSegment"
-              },
-              {
-                "path": "/attribute",
-                "label": "Attribute"
-              },
-              {
-                "path": "/present",
-                "label": "Present"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Apply equivalent independent checks to different objects or attributes, keeping the starting thresholds and other metadata."
-            },
-            "identityStyle": "label",
-            "naming": {
-              "prefix": "expect"
-            }
-          },
           "status": "reviewed",
           "explanation": "A typed requirement on an inspected file, decided by the host as met or unmet with reasons.",
           "sources": [
@@ -2712,23 +2512,6 @@
           ]
         },
         "/$defs/mesh/properties/cells/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/type",
-                "label": "Cell type"
-              },
-              {
-                "path": "/count",
-                "label": "Cell count"
-              }
-            ],
-            "naming": {
-              "prefix": "cells"
-            },
-            "identityField": "name",
-            "identityStyle": "label"
-          },
           "status": "reviewed",
           "explanation": "One block of cells of a single type.",
           "sources": [
@@ -2745,36 +2528,6 @@
           "defaultMeaning": "m"
         },
         "/$defs/meshField": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/association",
-                "label": "Association"
-              },
-              {
-                "path": "/units",
-                "label": "Units"
-              },
-              {
-                "path": "/components",
-                "label": "Components"
-              },
-              {
-                "path": "/steps",
-                "label": "Data per time",
-                "style": "omit"
-              }
-            ],
-            "naming": {
-              "prefix": "field"
-            },
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Publish an independent named field on the shared mesh and time axis. Each field must supply a compatible payload for every time."
-            },
-            "identityField": "name",
-            "identityStyle": "label"
-          },
           "status": "reviewed",
           "explanation": "A field defined on points or cells, with one data record per time.",
           "sources": [
@@ -2910,7 +2663,6 @@
           "defaultMeaning": "0"
         },
         "/$defs/tolerance/properties/paths": {
-          "control": {"kind": "inspected-entries", "source": "/operation", "field": "paths", "native": true, "documentSource": true},
           "status": "reviewed",
           "explanation": "Restrict the comparison to these paths.",
           "sources": [
@@ -4180,7 +3932,6 @@
           ]
         },
         "/$defs/edit/properties/fields": {
-          "control": {"kind": "inspected-entries", "source": "/path", "field": "fields", "native": true, "sourcePointer": true},
           "status": "reviewed",
           "explanation": "For write on a compound dataset: the members to write, in the order the values list them. Other members of the selected records keep their stored values.",
           "sources": [

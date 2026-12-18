@@ -24,6 +24,7 @@
       ".console",
       ".console_session",
       ".core.documents",
+      ".document_triage",
       ".errors",
       ".functions",
       ".inspection",
@@ -258,6 +259,7 @@
       "pathlib",
       "schemaxis.adaptor_runtime",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.declarations",
       "schemaxis.core.faults",
       "schemaxis.core.runners",
@@ -1687,13 +1689,6 @@
     ]
   },
   {
-    "module": "schemaxis.adaptors.calc.authoring_references",
-    "file": "src/schemaxis/adaptors/calc/authoring_references.py",
-    "imports": [
-      "schemaxis.identity_policy"
-    ]
-  },
-  {
     "module": "schemaxis.adaptors.calc.capabilities",
     "file": "src/schemaxis/adaptors/calc/capabilities.py",
     "imports": [
@@ -2246,6 +2241,7 @@
       "schemaxis.core.faults",
       "schemaxis.dispatch",
       "schemaxis.errors",
+      "schemaxis.native_command",
       "schemaxis.run_paths",
       "schemaxis.schema",
       "shutil",
@@ -4122,6 +4118,7 @@
       "os",
       "pathlib",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.faults",
       "schemaxis.dispatch",
       "schemaxis.errors",
@@ -4369,6 +4366,7 @@
       "os",
       "pathlib",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.faults",
       "schemaxis.dispatch",
       "schemaxis.documents",
@@ -5550,7 +5548,6 @@
       ".",
       ".model",
       ".schemas",
-      "csv",
       "hashlib",
       "json",
       "math",
@@ -6783,7 +6780,8 @@
     "imports": [
       ".job",
       "schemaxis.errors",
-      "schemaxis.pipeline"
+      "schemaxis.pipeline",
+      "schemaxis_adaptors.paraview.versions"
     ]
   },
   {
@@ -6882,27 +6880,34 @@
     "imports": [
       ".input_closure",
       ".job",
+      ".mvp.runners",
       ".native",
       ".publication",
+      ".studio_batch",
       "copy",
       "json",
       "pathlib",
       "schemaxis.adaptors.paraview.filters",
       "schemaxis.adaptors.paraview.mvp.runners",
+      "schemaxis.artifacts",
       "schemaxis.compatibility",
       "schemaxis.core.faults",
       "schemaxis.core.times",
+      "schemaxis.dispatch",
       "schemaxis.documents",
       "schemaxis.errors",
       "schemaxis.live_transport",
       "schemaxis.pipeline",
-      "schemaxis.schema"
+      "schemaxis.schema",
+      "schemaxis_adaptors.paraview.versions",
+      "tempfile"
     ]
   },
   {
     "module": "schemaxis.adaptors.paraview.job",
     "file": "src/schemaxis/adaptors/paraview/job.py",
     "imports": [
+      ".",
       ".export_integrity",
       ".handback",
       ".integration",
@@ -6920,13 +6925,16 @@
       "schemaxis.adaptors.paraview.publication",
       "schemaxis.artifact_names",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.declarations",
       "schemaxis.core.faults",
       "schemaxis.core.times",
       "schemaxis.dispatch",
       "schemaxis.documents",
       "schemaxis.errors",
-      "schemaxis.pipeline"
+      "schemaxis.pipeline",
+      "schemaxis_adaptors.paraview.parallel",
+      "schemaxis_adaptors.paraview.versions"
     ]
   },
   {
@@ -6944,7 +6952,6 @@
       ".filters",
       ".native",
       ".publication",
-      ".reader_choices",
       ".studio",
       ".studio_native",
       "math",
@@ -6957,6 +6964,7 @@
       "schemaxis.live_transport",
       "schemaxis.pipeline",
       "vtkmodules.vtkCommonCore",
+      "vtkmodules.vtkCommonDataModel",
       "vtkmodules.vtkFiltersCore",
       "vtkmodules.vtkFiltersGeometry",
       "vtkmodules.vtkParallelCore",
@@ -7250,7 +7258,6 @@
       "schemaxis.core.faults",
       "schemaxis.errors",
       "schemaxis.pipeline",
-      "vtkmodules.util.numpy_support",
       "vtkmodules.vtkIOExport",
       "vtkmodules.vtkIOGeometry",
       "vtkmodules.vtkIOImage"
@@ -7313,8 +7320,6 @@
       ".handback",
       ".live",
       ".publication",
-      ".reader_choices",
-      ".writers",
       "copy",
       "gzip",
       "pathlib",
@@ -7322,7 +7327,29 @@
       "schemaxis.colours",
       "schemaxis.documents",
       "schemaxis.errors",
-      "schemaxis.pipeline"
+      "schemaxis.pipeline",
+      "schemaxis.spatial_actions",
+      "schemaxis.spatial_load"
+    ]
+  },
+  {
+    "module": "schemaxis.adaptors.paraview.studio_batch",
+    "file": "src/schemaxis/adaptors/paraview/studio_batch.py",
+    "imports": [
+      ".job",
+      ".mvp.runners",
+      "hashlib",
+      "json",
+      "pathlib",
+      "schemaxis.artifact_names",
+      "schemaxis.artifacts",
+      "schemaxis.core.faults",
+      "schemaxis.core.runners",
+      "schemaxis.errors",
+      "schemaxis_adaptors.native",
+      "schemaxis_adaptors.paraview",
+      "schemaxis_core",
+      "schemaxis_core.adaptors"
     ]
   },
   {
@@ -7335,6 +7362,19 @@
       "pathlib",
       "re",
       "schemaxis.errors"
+    ]
+  },
+  {
+    "module": "schemaxis.adaptors.paraview.studio_worker",
+    "file": "src/schemaxis/adaptors/paraview/studio_worker.py",
+    "imports": [
+      "json",
+      "os",
+      "pathlib",
+      "schemaxis.adaptors.paraview.native_run",
+      "schemaxis.artifacts",
+      "schemaxis.publication_metadata",
+      "sys"
     ]
   },
   {
@@ -7786,6 +7826,7 @@
     "file": "src/schemaxis/adaptors/registry.py",
     "imports": [
       "copy",
+      "functools",
       "importlib",
       "importlib.metadata",
       "importlib.resources",
@@ -7819,7 +7860,6 @@
     "module": "schemaxis.adaptors.shotcut.adaptor",
     "file": "src/schemaxis/adaptors/shotcut/adaptor.py",
     "imports": [
-      ".authoring_references",
       "fractions",
       "hashlib",
       "json",
@@ -7842,13 +7882,6 @@
       "time",
       "xml.etree.ElementTree",
       "zipfile"
-    ]
-  },
-  {
-    "module": "schemaxis.adaptors.shotcut.authoring_references",
-    "file": "src/schemaxis/adaptors/shotcut/authoring_references.py",
-    "imports": [
-      "schemaxis.identity_policy"
     ]
   },
   {
@@ -8675,7 +8708,8 @@
       "copy",
       "json",
       "os",
-      "pathlib"
+      "pathlib",
+      "sys"
     ]
   },
   {
@@ -8742,8 +8776,10 @@
       ".schema_snapshots",
       ".spatial_results",
       ".storage",
+      ".studio_execution",
       ".unfilled",
       "collections",
+      "contextlib",
       "copy",
       "fcntl",
       "hashlib",
@@ -9051,12 +9087,12 @@
     "module": "schemaxis.core.runners",
     "file": "src/schemaxis/core/runners.py",
     "imports": [
+      "..configuration",
       ".contracts",
       ".faults",
       "__future__",
       "dataclasses",
       "hashlib",
-      "os",
       "pathlib",
       "re",
       "schemaxis.adaptors.paraview.mvp",
@@ -9136,12 +9172,28 @@
       "os",
       "pathlib",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.runners",
       "schemaxis.errors",
       "signal",
       "subprocess",
       "threading",
       "time"
+    ]
+  },
+  {
+    "module": "schemaxis.document_triage",
+    "file": "src/schemaxis/document_triage.py",
+    "imports": [
+      ".",
+      ".adaptors",
+      ".core.documents",
+      ".core.faults",
+      ".errors",
+      ".workflow_templates",
+      "os",
+      "pathlib",
+      "stat"
     ]
   },
   {
@@ -9333,6 +9385,7 @@
     "imports": [
       ".",
       ".adaptors",
+      ".core.documents",
       ".expr",
       ".expr.values",
       ".functions",
@@ -9403,6 +9456,23 @@
     ]
   },
   {
+    "module": "schemaxis.history_identity",
+    "file": "src/schemaxis/history_identity.py",
+    "imports": [
+      ".core.faults",
+      ".errors",
+      ".identity_rename",
+      ".identity_transition",
+      ".storage",
+      "copy",
+      "itertools",
+      "json.encoder",
+      "math",
+      "re",
+      "uuid"
+    ]
+  },
+  {
     "module": "schemaxis.identity_policy",
     "file": "src/schemaxis/identity_policy.py",
     "imports": [
@@ -9414,8 +9484,6 @@
       "contextvars",
       "copy",
       "functools",
-      "json",
-      "math",
       "re",
       "threading"
     ]
@@ -9509,6 +9577,7 @@
       ".spatial_actions",
       ".spatial_load",
       ".storage",
+      ".unfilled",
       ".wire_json",
       "contextlib",
       "copy",
@@ -9568,6 +9637,7 @@
       "pathlib",
       "re",
       "schemaxis.artifacts",
+      "schemaxis.configuration",
       "schemaxis.core.faults",
       "schemaxis.dispatch",
       "signal",
@@ -9756,9 +9826,11 @@
     "file": "src/schemaxis/native_command.py",
     "imports": [
       ".artifacts",
+      ".configuration",
       ".dispatch",
       ".errors",
       "hashlib",
+      "os",
       "pathlib",
       "schemaxis.core.runners",
       "sys"
@@ -9812,6 +9884,7 @@
     "module": "schemaxis.parallel",
     "file": "src/schemaxis/parallel.py",
     "imports": [
+      ".",
       ".adaptor_runtime",
       ".adaptors",
       ".adaptors.execution",
@@ -9826,6 +9899,7 @@
       ".run_paths",
       ".schema_snapshots",
       ".storage",
+      ".studio_execution",
       ".tabular",
       ".workflow",
       "concurrent.futures",
@@ -10118,6 +10192,7 @@
       ".adaptors",
       ".analytics",
       ".errors",
+      ".expr.checker",
       ".expr.functions",
       ".expr.values",
       ".expressions",
@@ -10245,8 +10320,7 @@
       ".errors",
       ".schema",
       ".studio_guidance",
-      "copy",
-      "math"
+      "copy"
     ]
   },
   {
@@ -10254,13 +10328,26 @@
     "file": "src/schemaxis/studio_documents.py",
     "imports": [
       ".",
-      ".adaptors",
       ".console_session",
-      ".core.documents",
+      ".document_triage",
       ".errors",
       "copy",
-      "pathlib",
       "uuid"
+    ]
+  },
+  {
+    "module": "schemaxis.studio_execution",
+    "file": "src/schemaxis/studio_execution.py",
+    "imports": [
+      ".dispatch",
+      ".errors",
+      "contextlib",
+      "contextvars",
+      "pathlib",
+      "schemaxis_core",
+      "shutil",
+      "tempfile",
+      "threading"
     ]
   },
   {
@@ -10274,6 +10361,26 @@
       "shutil",
       "subprocess",
       "threading"
+    ]
+  },
+  {
+    "module": "schemaxis.studio_graph",
+    "file": "src/schemaxis/studio_graph.py",
+    "imports": [
+      ".",
+      ".artifacts",
+      ".captured_inputs",
+      ".dispatch",
+      ".errors",
+      ".run_paths",
+      ".storage",
+      "collections",
+      "contextvars",
+      "json",
+      "pathlib",
+      "schemaxis_core",
+      "schemaxis_core.lookup",
+      "schemaxis_core.session"
     ]
   },
   {
@@ -10342,6 +10449,7 @@
       ".",
       ".adaptors",
       ".capabilities",
+      ".configuration",
       ".console_server",
       ".console_session",
       ".core.faults",
@@ -10375,7 +10483,8 @@
       "tempfile",
       "threading",
       "urllib.parse",
-      "uuid"
+      "uuid",
+      "webbrowser"
     ]
   },
   {
@@ -10393,6 +10502,7 @@
     "module": "schemaxis.studio_setup",
     "file": "src/schemaxis/studio_setup.py",
     "imports": [
+      ".adaptors",
       ".app_modules",
       ".configuration",
       ".console_session",

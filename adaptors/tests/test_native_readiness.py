@@ -21,7 +21,7 @@ class Applications(unittest.TestCase):
                 {'id': 'body', 'filter': 'wavelet'}]}} for name in ('a', 'b')]}
 
     def test_newest_supported_release_and_explicit_path_across_two_stages(self):
-        releases = [('5.9.0', None), ('6.1.0', None), ('5.13.3', None)]
+        releases = [({'version': version}, None) for version in ('5.9.0', '6.1.0', '5.13.3')]
         with (mock.patch.object(self.application, 'supported', ('5.13.3', '5.9.0')),
               mock.patch.object(self.application, 'candidates', return_value=['old', 'future', 'current']),
               mock.patch('schemaxis_adaptors.native.identify', side_effect=releases) as probe):
@@ -30,11 +30,23 @@ class Applications(unittest.TestCase):
             self.assertEqual(probe.call_count, 3)
             self.assertEqual([item['program'] for item in report['applications'].values()], ['current', 'current'])
         with (mock.patch.dict(os.environ, SCHEMAXIS_PARAVIEW=sys.executable),
-              mock.patch('schemaxis_adaptors.native.identify', return_value=('9.1.0', None)) as probe):
+              mock.patch('schemaxis_adaptors.native.identify', return_value=({'version': '9.1.0'}, None)) as probe):
             problem, = check(self.template)
             self.assertEqual(problem['code'], 'UNSUPPORTED_APPLICATION_VERSION')
             self.assertEqual(probe.call_count, 1)
             self.assertEqual(probe.call_args.args[0], os.path.abspath(sys.executable))
+
+    def test_serial_readiness_separates_build_from_compatibility(self):
+        runtime = {'version': '5.13.2', 'build': 'ParaView test build'}
+        with (mock.patch.object(self.application, 'candidates', return_value=['chosen']),
+              mock.patch('schemaxis_adaptors.native.identify', return_value=(runtime, None))):
+            report = assess(self.template)
+        self.assertEqual(report['problems'], [])
+        site = report['applications']['a']
+        self.assertEqual(site['runtimeIdentity'], runtime)
+        self.assertEqual(site['ranks'], 1)
+        self.assertEqual(site['compatibility']['status'], 'compatible')
+        self.assertIn('limited native evidence', site['compatibility']['reason'])
 
     def test_planning_and_opt_out_do_not_probe_or_locate(self):
         with mock.patch.object(self.application, 'candidates', side_effect=AssertionError('located')):

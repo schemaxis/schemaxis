@@ -52,6 +52,7 @@ uniform int uAxis;
 uniform float uCut;
 uniform float uSide;
 uniform float uSelected;
+uniform vec2 uSelectedObject;
 uniform float uHovered;
 uniform bool uWireframe;
 uniform vec3 uLight;
@@ -67,11 +68,12 @@ void main() {
   if (uAxis >= 0 && uSide * (coordinate - uCut) > 0.0) {
     discard;
   }
-  bool selected = abs(vElement - uSelected) < 0.25;
+  bool selected = abs(vElement - uSelected) < 0.25
+    || (vElement > uSelectedObject.x && vElement < uSelectedObject.y);
   bool hovered = abs(vElement - uHovered) < 0.25;
   if (vBary.x + vBary.y + vBary.z > 2.0) {
     vec3 lineColour = selected ? uSelect : (hovered ? uHover : uLine);
-    gl_FragColor = vec4(lineColour, 1.0);
+    gl_FragColor = vec4(lineColour, vNormal.z);
     return;
   }
   vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
@@ -91,7 +93,7 @@ void main() {
 }
 
 const UNIFORMS = ['uRight', 'uUp', 'uForward', 'uTarget', 'uEye', 'uExtent', 'uPerspective', 'uDepthRange',
-  'uPointSize', 'uAxis', 'uCut', 'uSide', 'uSelected', 'uHovered', 'uWireframe', 'uLight', 'uView', 'uSurface',
+  'uPointSize', 'uAxis', 'uCut', 'uSide', 'uSelected', 'uSelectedObject', 'uHovered', 'uWireframe', 'uLight', 'uView', 'uSurface',
   'uSelect', 'uHover', 'uLine', 'uWire'];
 const ATTRIBUTES = [['position', 3, 0], ['normal', 3, 12], ['element', 1, 24], ['barycentric', 3, 28]];
 const STRIDE_BYTES = 40;
@@ -178,6 +180,19 @@ export function createRenderer(canvas) {
     }
   }
 
+  /** Upload the wire and point vertices changed by a single box opacity adjustment. */
+  function updateBox(box) {
+    if (lost) return;
+    for (const [buffer, data, start, end] of [
+      [buffers.overlayLines, overlays.lines, box.lineStart, box.lineEnd],
+      [buffers.overlayDots, overlays.dots, box.dotStart, box.dotEnd],
+    ]) {
+      if (end <= start) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, start * Float32Array.BYTES_PER_ELEMENT, data.subarray(start, end));
+    }
+  }
+
   /**
    * Draw a frame. view = {right, up, forward, target, eye, extent: [x, y], perspective, depthRange,
    * axis, cut, side, selected, hovered, wireframe, light, colours: {surface, select, hover, line, wire},
@@ -223,28 +238,37 @@ export function createRenderer(canvas) {
     gl.uniform3fv(uniforms.uWire, view.colours.wire);
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.DEPTH_TEST);
+    const unselected = [0, 0];
+    const selected = view.selectedObject;
     if (mesh) {
       // Offset filled polygons so their own native boundary wires remain visible.
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1, 1);
+      gl.uniform2fv(uniforms.uSelectedObject, selected?.faces || unselected);
       bindAttributes(buffers.faces);
       gl.drawArrays(gl.TRIANGLES, 0, counts.faces);
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.uniform2fv(uniforms.uSelectedObject, selected?.lines || unselected);
       bindAttributes(buffers.lines);
       gl.drawArrays(gl.LINES, 0, counts.lines);
+      gl.uniform2fv(uniforms.uSelectedObject, selected?.dots || unselected);
       bindAttributes(buffers.dots);
       gl.drawArrays(gl.POINTS, 0, counts.dots);
     }
-    // Authored overlays remain visible through surfaces; they never enter picking.
+    // Authored wires are drawn through native surfaces.
     if (overlays) {
       gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.uniform1f(uniforms.uSelected, view.overlaySelected ?? -1);
+      gl.uniform2fv(uniforms.uSelectedObject, unselected);
       gl.uniform1f(uniforms.uHovered, -1);
       gl.uniform3fv(uniforms.uLine, view.colours.hover);
       bindAttributes(buffers.overlayLines);
       gl.drawArrays(gl.LINES, 0, counts.overlayLines);
       bindAttributes(buffers.overlayDots);
       gl.drawArrays(gl.POINTS, 0, counts.overlayDots);
+      gl.disable(gl.BLEND);
       gl.enable(gl.DEPTH_TEST);
     }
   }
@@ -265,6 +289,7 @@ export function createRenderer(canvas) {
     gl,
     upload,
     uploadOverlays,
+    updateBox,
     draw,
     coveredPixels,
     get derivatives() {

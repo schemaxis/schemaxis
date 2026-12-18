@@ -1,4 +1,4 @@
-# Copyright (C) 2026 David L F Gaden
+# Copyright (C) 2026 David L. F. Gaden.
 """Optional YAML 1.2 authoring, restricted to finite JSON-compatible values."""
 import io
 import math
@@ -113,8 +113,15 @@ def reconcile(source, value):
                      for index, item in enumerate(new)]
             old[:] = items
             return old
-        return old if plain(old) == new else new
+        return old if same_scalar(plain(old), new) else new
     return dump(update(original, value))
+
+
+def same_scalar(old, new):
+    """JSON scalar identity: booleans, integers and floats with equal value stay distinct."""
+    if type(old) is not type(new):
+        return False
+    return float.__repr__(old) == float.__repr__(new) if isinstance(old, float) else old == new
 
 
 def ranges(source):

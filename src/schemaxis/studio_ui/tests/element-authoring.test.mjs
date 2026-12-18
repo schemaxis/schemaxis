@@ -44,36 +44,15 @@ test('master split replaces only a sole fresh starter and preserves its explicit
   assert.deepEqual(result.rows.map(row=>row.value.options.selectors),source.options.selectors.map(value=>[value]));
   assert.deepEqual(starter.value,source);
 });
-test('master split rejects conflicts atomically and compares complete settings', () => {
+test('master split preserves originals and edited groups, compares complete settings and is repeatable', () => {
   const source=extract('unused',['//internalMesh','//Inlet']);
   const original={original:true,value:{options:{selectors:['//internalMesh']},inputs:{input:'case'},filter:'extractBlock',id:'owned'}};
-  const conflicting=extract('unused',['//Inlet','//internalMesh']);
-  assert.throws(()=>splitMasterRows([original],conflicting,'/options/selectors'),/already uses \/\/internalMesh/);
-  const input=[original];
-  const result=splitMasterRows(input,extract('unused',['//Inlet']),'/options/selectors');
-  assert.equal(input.length,1);
-  assert.equal(result.rows.length,2); assert.equal(result.rows[0],original);
-  assert.throws(()=>splitMasterRows(result.rows,source,'/options/selectors'),/already uses/);
-  assert.throws(()=>splitMasterRows([],extract('unused',['//Inlet','//Inlet']),'/options/selectors'),/repeated items/);
+  const result=splitMasterRows([original],source,'/options/selectors');
+  assert.equal(result.rows.length,2); assert.equal(result.rows[0],original); assert.equal(result.skipped,1);
+  assert.equal(splitMasterRows(result.rows,source,'/options/selectors').added,0);
   const edited={value:extract('group',['//internalMesh','//Inlet']),starter:false,named:true};
   assert.equal(splitMasterRows([edited],source,'/options/selectors').rows.length,3);
   const different={value:{...extract('other',['//Inlet']),inputs:{input:'different'}}};
   assert.equal(splitMasterRows([different],source,'/options/selectors').rows.length,3);
   assert.throws(()=>splitMasterRows([],extract('x',[{pattern:'wall.*'}]),'/options/selectors'),/exact items/);
-});
-
-test('distinguishing settings drive names and batch keeps non-batch values fixed', () => {
-  const entry = {operation: 'pvExtractBlock', authoring: {naming: {}, instanceFields: [
-    {path: '/options/assembly', label: 'Assembly'},
-    {path: '/options/expression', label: 'Expression', style: 'omit'},
-    {path: '/options/selectors', label: 'Blocks', style: 'lastSegment'},
-  ]}};
-  const source = {...extract('base', ['/Root/inlet', '/Root/outlet']),
-    options: {assembly: 'Hierarchy', expression: '2 * coordsX', selectors: ['/Root/inlet', '/Root/outlet']}};
-  assert.equal(suggestedName(entry, source), 'pvExtractBlock_Hierarchy_inlet_outlet');
-  const rows = splitMasterRows([], source, '/options/selectors').rows;
-  assert.deepEqual(rows.map(row => row.value.options.assembly), ['Hierarchy', 'Hierarchy']);
-  rows[1].value.options.assembly = 'Other';
-  assert.throws(() => groupRows(rows, new Set([0, 1]), '/options/selectors'), /different settings/);
-  assert.deepEqual(rows.map(row => row.value.options.selectors), [['/Root/inlet'], ['/Root/outlet']]);
 });

@@ -50,7 +50,7 @@ class Name(Node):
 
 
 class Call(Node):
-    __slots__ = ('name', 'arguments', 'named')
+    __slots__ = ('name', 'arguments', 'named', 'argument_ranges')
 
 
 class Method(Node):
@@ -304,7 +304,7 @@ class Parser:
             raise self.fail(['name'])
         self.advance()
         if token.kind == IDENTIFIER and self.at('('):
-            arguments, named = self.arguments()
+            arguments, named, _ = self.arguments()
             node = self.node(Method, start)
             node.target, node.name, node.arguments, node.named = target, token.text, arguments, named
             return node
@@ -328,9 +328,10 @@ class Parser:
         if token.kind == IDENTIFIER:
             self.advance()
             if self.at('('):
-                arguments, named = self.arguments()
+                arguments, named, ranges = self.arguments()
                 node = self.node(Call, start)
                 node.name, node.arguments, node.named = token.text, arguments, named
+                node.argument_ranges = ranges
                 return node
             node = self.node(Name, start)
             node.name, node.quoted = token.text, False
@@ -349,10 +350,10 @@ class Parser:
 
     def arguments(self):
         self.advance()
-        positional, named = [], []
+        positional, named, ranges = [], [], []
         if self.at(')'):
             self.advance()
-            return positional, named
+            return positional, named, ranges
         while True:
             token = self.peek()
             following = self.peek(1)
@@ -363,11 +364,12 @@ class Parser:
                 named.append(NamedArgument(token.text, value, token.position, self.end - token.position))
             else:
                 positional.append(self.expression())
+                ranges.append((token.position, self.end))
             if self.at(','):
                 self.advance()
                 continue
             self.expect(')', [')', ',', 'operator'])
-            return positional, named
+            return positional, named, ranges
 
 
 def spine(node):

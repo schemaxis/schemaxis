@@ -198,7 +198,7 @@ test('Workbench captures the input and draft at run dispatch, not when the run f
     refresh: async () => {}, notify: {ok: () => {}, group: () => assert.fail('Unexpected diagnostics')}, api: {
       post: async (path, request) => { requests.push({path, request});
         if (path === '/api/validate') return {valid: true, diagnostics: []};
-        if (path === '/api/command') return {job: 'run-1'};
+        if (path === '/api/run') return {job: 'run-1'};
         throw Error('Unexpected request '+path);
       }, waitForJob: () => new Promise(resolve => { finish = resolve; }),
     }};
@@ -212,7 +212,7 @@ test('Workbench captures the input and draft at run dispatch, not when the run f
   assert.deepEqual(state.spatial.root, original);
   assert.deepEqual(state.spatial.draft, {identity: 'doc', revision: 6});
   assert.equal(snapshotRows(document, state.spatial), null, 'run results are not applied to edited input');
-  assert.deepEqual(requests.at(-1), {path: '/api/command', request: {line: 'preview', document: 'doc', revision: 3}});
+  assert.deepEqual(requests.at(-1), {path: '/api/run', request: {document: 'doc', revision: 3}});
 });
 
 

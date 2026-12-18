@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {launch} from './harness.mjs';
 
-test('saved Names explain the identity lock without claiming that references were found', {timeout:120000}, async()=>{
+test('saved multi-mode Names explain the identity lock without claiming that references were found', {timeout:120000}, async()=>{
   const s=await launch({provider:'paraview'});
   const click=(text,scope='.dialog-backdrop:last-child .dialog-footer')=>s.evaluate(`[...document.querySelectorAll(${JSON.stringify(scope+' button')})]
     .find(button=>button.textContent===${JSON.stringify(text)}).click()`);
@@ -25,19 +25,14 @@ test('saved Names explain the identity lock without claiming that references wer
     await s.wait('document.querySelector(".operation-dialog")','ordinary instance settings');
     const single=await s.evaluate(`(()=>{const input=document.querySelector('[aria-label="extractBlock.id"]');
       return {readOnly:input.readOnly,disabled:input.disabled,description:input.closest('.operation-field').querySelector('.operation-field-description').textContent};})()`);
-    assert.equal(single.readOnly,true);
+    assert.equal(single.readOnly,false);
     assert.equal(single.disabled,false);
-    assert.match(single.description,/other items may refer/);
+    assert.doesNotMatch(single.description,/Other nodes refer/);
     await s.evaluate(`(()=>{const input=document.querySelector('[aria-label="extractBlock.id"]');input.value='renamedTyres';
       input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await click('Apply changes');
-    await s.wait('document.querySelector(".operation-wizard > .operation-error")?.textContent.includes("cannot be changed in Settings")',
-      'saved Name substitution refused');
-    assert.equal(await s.evaluate('window.nameResult'),undefined);
-    await s.evaluate(`document.querySelector('[aria-label="extractBlock.id"]').value='tyres'`);
-    await click('Apply changes');
-    await s.wait('window.nameResult','single-instance settings applied');
-    assert.equal(await s.evaluate('nameResult.replace.value.id'),'tyres');
+    await s.wait('window.nameResult','single-instance rename');
+    assert.equal(await s.evaluate('nameResult.replace.value.id'),'renamedTyres');
     assert.deepEqual(await s.evaluate('nameResult.replace.value.options.selectors'),[{pattern:'^.*_T[yi]re$'}]);
 
     await s.evaluate('window.nameResult=undefined;void openNameForm(true)');
@@ -46,7 +41,7 @@ test('saved Names explain the identity lock without claiming that references wer
     const saved=await s.evaluate(`(()=>{const input=document.querySelector('[aria-label="Row 2 Name"]');
       return {readOnly:input.readOnly,title:input.title};})()`);
     assert.equal(saved.readOnly,true,'saved multi-mode names are locked even without references');
-    assert.equal(saved.title,single.description);
+    assert.match(saved.title,/fixed in multi-mode/);
     await click('Properties…','.multi-mode-row:nth-child(2)');
     await s.wait('document.querySelectorAll(".operation-dialog").length===2','saved instance Properties');
     const nested=await s.evaluate(`(()=>{const input=document.querySelector('.dialog-backdrop:last-child [aria-label="extractBlock.id"]');

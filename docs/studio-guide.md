@@ -507,6 +507,13 @@ For ParaView, the configured location can be the installation root, its `bin`
 directory, or the `paraview`, `pvpython` or `pvbatch` executable. Studio finds
 the scripting executable in that installation for live inspection; selecting
 `paraview` does not launch the desktop application as a worker.
+On Linux, native applications that need external shared libraries can use
+**Library directories** in Application Setup. Enter one absolute directory per
+line. Studio saves the list in the workspace and searches it first for new
+processes of that application on the native backend. Packaged application
+modules use the libraries in their images. For an MPI-linked ParaView build,
+enter the `lib` directory of its matching Open MPI installation. If Live Data
+is already enabled, disable it and enable it again to apply the new settings.
 
 The sidebar's header chooses **Overview** (the pipeline) or **Templates** (document
 sections, templates and snippets); its close button and the sidebar button left
@@ -518,16 +525,7 @@ so the input takes the full height. **Snippets & templates** opens the snippet
 categories. These layout choices are remembered.
 
 Section recipe buttons insert on click. Hover/focus shows a temporary preview;
-the click commits one draft edit. A template or snippet whose planned edit
-replaces the whole input (or, in Schema Editor, the whole operation input under
-the cursor) first opens **Replace input?** or **Replace operation input?**. It
-names the item, the scope and any document-version change, lists the planned
-changes in order and shows the changed text. Cancel, the close button, Escape
-and a click outside leave the input, selection and Undo history unchanged.
-**Replace input** commits that reviewed edit as one draft change; Undo restores
-the previous input. If the input, its format, the cursor scope or the window
-changes while the review is open, nothing is replaced and the item must be chosen
-again. Merges and additions insert without this review. Three centre slices create one plane for each
+the click commits one draft edit. Three centre slices create one plane for each
 axis; slice sweeps create arrays of planes across the data volume. **Undo** and
 **Redo** use draft history (Ctrl+Z / Ctrl+Shift+Z). **Undo saved edit** and
 **Redo saved edit** travel through saved workspace revisions.

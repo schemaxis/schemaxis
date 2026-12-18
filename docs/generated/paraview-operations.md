@@ -17417,7 +17417,7 @@ Input `seed` contract: `{"compatibility":"native-domain-checked","composite":nul
 
 | Option | Meaning | Type / constraints | Default |
 | --- | --- | --- | --- |
-| `vectors` | Two entries: the association token and the vector array name. For point-centred velocity U use ["POINTS", "U"]. Select a vector, not its scalar magnitude. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | **required** |
+| `vectors` | Choose the three-component velocity variable on the flow input. | `{"type":"array","items":{"type":"string","minLength":1},"minItems":2,"maxItems":2}` | **required** |
 | `direction` | FORWARD follows the vector orientation, BACKWARD goes against it, and BOTH traces from each seed in both directions. | `{"type":"enum","values":["FORWARD","BACKWARD","BOTH"]}` | `"FORWARD"` |
 | `maximumLength` | Upper limit on the arc length of each integrated trajectory. Integration may stop earlier at a dataset boundary, low speed or the step limit. | `{"type":"number","minimum":0,"exclusiveMinimum":true}` | `20` |
 | `maximumSteps` | Upper limit on integration steps for each streamline. Reaching this limit can truncate a trajectory before its maximum length. | `{"type":"integer","minimum":1}` | `2000` |

@@ -5,7 +5,8 @@ Built-in adaptors are folders below ``schemaxis.adaptors``. External adaptor
 packages are installed distributions that declare an entry point in the
 ``schemaxis.adaptors`` group: the entry-point name is the adaptor ID and its
 value is an importable package containing ``adaptor.json`` with the built-in
-layout. Discovery reads only package resources: locating them imports the
+layout. Object references in the same group belong to the scheduler's adaptor
+registry. Discovery reads only package resources: locating them imports the
 package ``__init__`` and nothing else, so plugin ``__init__`` modules must stay
 light and free of native imports. Every binding must stay inside the package
 that declares it.
@@ -41,9 +42,12 @@ from schemaxis.errors import fail
 GROUP = 'schemaxis.adaptors'
 BUILTIN = 'schemaxis.adaptors'
 _PACKAGE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
+_EXTRA = r'[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*'
+_OBJECT = re.compile(fr'{_PACKAGE.pattern}\s*:\s*{_PACKAGE.pattern}(?:\s*\[\s*{_EXTRA}(?:\s*,\s*{_EXTRA})*\s*\])?')
 _COLOUR = re.compile(r'#[0-9a-fA-F]{6}')
 _BINDING_KEYS = ('registerFunctions', 'runtimeSchema', 'coverage', 'liveGraph', 'liveIdentityGeometry', 'optionSchema',
-                 'capabilities', 'studioCatalogue', 'studioInspect', 'studioPeek', 'liveModule', 'documentValidation')
+                 'capabilities', 'studioCatalogue', 'studioInspect', 'studioPeek', 'liveModule', 'documentValidation',
+                 'runtimeReleases')
 _FLAG = re.compile(r'--[a-z0-9][a-z0-9-]*')
 RUNTIME_PLUGINS = 'runtime-plugins.json'
 
@@ -105,12 +109,12 @@ def bundled_entry_points():
 
 
 def plugin_entry_points():
-    """Installed ``schemaxis.adaptors`` entry points (Python 3.10+ selection)."""
+    """Installed and bundled entry points for the manifest registry."""
     bundled = bundled_entry_points()
     if bundled is not None:
         return bundled
     from importlib.metadata import entry_points
-    return list(entry_points(group=GROUP))
+    return [entry for entry in entry_points(group=GROUP) if not _OBJECT.fullmatch(entry.value.strip())]
 
 
 def _distribution(entry):
@@ -195,8 +199,6 @@ def _admit(item, identity, prefix, claims, folders=None):
     for key in ('executables', 'keywords'):
         if not isinstance(item[key], list) or any(not isinstance(v, str) for v in item[key]):
             raise ValueError(key + ' must be an array of strings')
-    if 'studioInputOrder' in item and item['studioInputOrder'] != 'preceding':
-        raise ValueError('studioInputOrder must be preceding when specified')
     if 'display' in item:
         display = item['display']
         if (not isinstance(display, dict) or set(display) - {'name', 'mark', 'colour'}
@@ -212,7 +214,7 @@ def _admit(item, identity, prefix, claims, folders=None):
         bindings.extend(item.get(key, {}).values())
     if 'extents' in item:
         if (not isinstance(item['extents'], dict) or not {'setup', 'native'} <= set(item['extents'])
-                or not set(item['extents']) <= {'setup', 'native', 'inspect', 'relabel'}):
+                or not set(item['extents']) <= {'setup', 'native', 'inspect', 'relabel', 'selectTimes'}):
             raise ValueError('extents must name the setup and native bindings of the extents provider')
         bindings.extend(item['extents'].values())
     if not isinstance(item['routes'], dict) or item['version'] not in item['routes']:
@@ -338,8 +340,6 @@ def load_registry(root=None, *, plugins=None, strict=False, faults=None):
             _claim(claims, _admit(item, identity, BUILTIN + '.' + identity + '.', claims))
             item['package'], item['source'] = BUILTIN + '.' + identity, 'builtin'
             result[identity] = item
-        except RecursionError:
-            fail('INVALID_ADAPTOR', 'The adaptor manifest exceeds the nesting limit.', str(manifest))
         except (KeyError, TypeError, ValueError) as error:
             fail('INVALID_ADAPTOR', str(error), str(manifest))
     for flag in ('default', 'defaultConsole'):
@@ -474,7 +474,19 @@ def resolve(document, *, legacy=False):
 def route_hook(document, name, *, required=False, legacy=False):
     provider, route = resolve(document, legacy=legacy)
     path = route.get('hooks', {}).get(name)
-    if path: return binding(path)
+    if path:
+        function = binding(path)
+        if not name.startswith(('verify', 'inspect')):
+            return function
+        from functools import wraps
+        from schemaxis.configuration import native_provider
+
+        @wraps(function)
+        def call(*args, **kwargs):
+            with native_provider(provider):
+                return function(*args, **kwargs)
+
+        return call
     if required: fail('UNSUPPORTED_CAPABILITY', 'adaptor does not implement ' + name, provider)
     return None
 
@@ -483,14 +495,13 @@ def declarations(adaptor):
     item = metadata(adaptor)
     try:
         value = binding(item['declarations'])
-        return copy.deepcopy(value() if callable(value) else value)
+        value = value() if callable(value) else value
     except Exception as error:
         fault = exclude_plugin(adaptor, error)
-        if fault is not None:
-            raise SchemaxisError(fault) from error
-        if isinstance(error, RecursionError):
-            fail('INVALID_ADAPTOR', 'The adaptor declarations exceed the nesting limit.', adaptor)
-        raise
+        if fault is None:
+            raise
+        raise SchemaxisError(fault) from error
+    return copy.deepcopy(value)
 
 
 def plan(document, *, raw=False, legacy=False):
@@ -537,14 +548,16 @@ def verify(directory, document=None):
     from schemaxis.schema_snapshots import verify_run
     verify_run(directory)
     document = json.loads((directory/'authored.json').read_text()) if document is None else document
-    _, route = resolve(document, legacy=True)
+    provider, route = resolve(document, legacy=True)
     from schemaxis.adaptor_runtime import is_common, verify as verify_common
-    if is_common(directory):
-        return verify_common(directory, document, route, _verify_native)
-    path = route.get('hooks', {}).get('verify')
-    module = import_module(route['module'])
-    function = binding(path) if path else vars(module).get('_native_verify', module.verify)
-    result = function(directory)
+    from schemaxis.configuration import native_provider
+    with native_provider(provider):
+        if is_common(directory):
+            return verify_common(directory, document, route, _verify_native)
+        path = route.get('hooks', {}).get('verify')
+        module = import_module(route['module'])
+        function = binding(path) if path else vars(module).get('_native_verify', module.verify)
+        result = function(directory)
     from schemaxis.publication_metadata import verify as verify_metadata
     verify_metadata(directory)
     return result
@@ -563,10 +576,12 @@ def _verify_native(directory, document):
     hook = route_hook(document, 'verifyAttempt', legacy=True)
     if hook:
         return hook(directory, document)
-    _, route = resolve(document, legacy=True)
+    provider, route = resolve(document, legacy=True)
     path = route.get('hooks', {}).get('verify')
     module = import_module(route['module'])
-    return (binding(path) if path else vars(module).get('_native_verify', module.verify))(directory)
+    from schemaxis.configuration import native_provider
+    with native_provider(provider):
+        return (binding(path) if path else vars(module).get('_native_verify', module.verify))(directory)
 
 
 def discover():

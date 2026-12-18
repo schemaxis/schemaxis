@@ -22,6 +22,8 @@ def apply(document, folder, inputs, reused=()):
             if time.monotonic() > deadline:
                 raise TimeoutError('test gate was not released')
             time.sleep(0.01)
+    if document.get('reportThreads'):
+        document = {**document, 'text': os.environ.get('OMP_NUM_THREADS', 'unset')}
     applied.append(document['text'])
     time.sleep(document.get('sleep', 0))
     if document.get('read'):

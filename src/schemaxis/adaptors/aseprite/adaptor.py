@@ -11,6 +11,7 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import Fault, SchemaxisError
 from schemaxis.core.runners import Interpreter
 from schemaxis.artifacts import atomic_json
+from schemaxis.configuration import native_environment
 from schemaxis.dispatch import SubprocessRunner
 from schemaxis.errors import fail, keys
 from schemaxis.pipeline import name
@@ -238,7 +239,8 @@ def run(document, directory, executable=None, timeout=60):
             launcher = ('import os\n'
                         f'os.chdir({str(directory)!r})\n'
                         f'os.execv({str(executable)!r}, {args!r})\n')
-            runner = SubprocessRunner(Interpreter('python', sys.executable), directory, timeout=timeout)
+            runner = SubprocessRunner(Interpreter('python', sys.executable), directory, timeout=timeout,
+                                      environment=native_environment('aseprite'))
             stem = 'replay-' + hashlib.sha256(launcher.encode()).hexdigest()[:16]
             try:
                 report = runner(launcher)

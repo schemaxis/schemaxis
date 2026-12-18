@@ -4,6 +4,37 @@ import {test} from 'node:test';
 import {launch} from './harness.mjs';
 
 const active = 'studio.windows.active().window';
+
+test('wrapped value-picker diagnostics fit inside their own rows', {timeout: 120000}, async () => {
+  const session = await launch({width: 960});
+  try {
+    await session.wait('window.studio?.store.get().server', 'Studio');
+    const longValue = 'This text value cannot be bound to a length. '.repeat(10);
+    const definitions = {first: longValue, second: longValue};
+    for (let index = 1; index <= 18; index++) definitions[`length${index}`] = index;
+    await session.evaluate(`(async()=>{const record=await studio.api.post('/api/documents',{action:'new',provider:'freecad',name:'Variables',document:{
+      version:'schemaxis.freecad/1',nodes:[{id:'body',filter:'box',options:{length:10,width:2,height:3}}],output:'body',
+      definitions:${JSON.stringify(definitions)}}});
+      await studio.refresh();studio.openDocument(record.id);})()`);
+    await session.wait(`${active}.store?.get().schema`, 'Workbench');
+    await session.evaluate(`void ${active}.editor.getOption('chooseValue')({pointer:'/nodes/0/options/length'})`);
+    const rows = `document.querySelectorAll('.variables-list button:disabled')`;
+    await session.wait(`${rows}.length === 2`, 'incompatible values');
+    for (const fontSize of ['100%', '150%']) {
+      const layout = await session.evaluate(`(() => {
+        document.documentElement.style.fontSize = ${JSON.stringify(fontSize)};
+        return [...${rows}].map(row => {
+          const range = document.createRange();
+          range.selectNodeContents(row);
+          const text = range.getBoundingClientRect(), bounds = row.getBoundingClientRect();
+          return {wrapped:range.getClientRects().length > 1, contained:text.top >= bounds.top && text.bottom <= bounds.bottom};
+        });
+      })()`);
+      assert.deepEqual(layout, Array(2).fill({wrapped:true, contained:true}));
+    }
+  } finally { await session.close(); }
+});
+
 async function button(session, label) {
   await session.evaluate(`(() => {const dialog=[...document.querySelectorAll('.dialog')].at(-1);
     const button=[...dialog.querySelectorAll('button')].find(b=>b.textContent===${JSON.stringify(label)});
@@ -123,7 +154,7 @@ test('Blender Add forms stage variables with the operation, and embedded Help om
     await session.wait('document.querySelector(".operation-form")', 'material form');
     await session.evaluate(`(()=>{for(const d of document.querySelectorAll('.operation-form > details')) d.open=true;})()`);
     await session.wait(`document.querySelector('.operation-reference .help-article')`, 'reference loaded');
-    const help = await session.evaluate(`(()=>{const form=document.querySelector('.operation-form');const intro=form.querySelector(':scope > p').textContent;
+    const help = await session.evaluate(`(()=>{const form=document.querySelector('.operation-form');const intro=form.querySelector('.operation-intro').textContent;
       return {copies:[...form.querySelectorAll('p')].filter(p=>p.textContent===intro).length,reference:form.querySelector('.operation-reference').textContent,
         direct:[...form.children].some(e=>e.tagName==='DETAILS' && e.querySelector('summary')?.textContent==='? Operation reference')};})()`);
     assert.equal(help.copies, 1); assert.equal(help.direct, true); assert.match(help.reference, /Roughness|roughness/);

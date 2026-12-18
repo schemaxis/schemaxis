@@ -84,7 +84,7 @@ from schemaxis import workflow_templates  # noqa: E402
 from schemaxis.adaptors import registry  # noqa: E402
 from schemaxis.core.faults import SchemaxisError  # noqa: E402
 from schemaxis.expressions import SECTIONS  # noqa: E402
-from schemaxis.studio_guidance import SHARED, enumerated_subset, escape, fields, load, shared_fields, shared_schema  # noqa: E402
+from schemaxis.studio_guidance import SHARED, escape, fields, load, shared_fields, shared_schema  # noqa: E402
 
 VERSION = 'schemaxis.adaptor-authoring-inventory/2'
 LEDGER_VERSION = 'schemaxis.adaptor-authoring-ledger/1'
@@ -118,7 +118,7 @@ NOT_ELEMENTS = ('definition', 'discriminator', 'graph-container', 'route-root')
 NESTED = ('nested-member', 'nested-entry', 'nested-variant')
 UNASSESSED_KINDS = NESTED + ('native-command', 'framework-entity', 'contract-unit')
 SINGLE_VALUED = ('document-singleton', 'operation-selector')
-SUBSET_CONTROLS = ('blocks', 'reader-selection', 'dataset-arrays', 'document-nodes', 'assembly-paths', 'reader-array-domain', 'file-subset', 'document-entries', 'inspected-entries')
+SUBSET_CONTROLS = ('blocks', 'reader-selection')
 PATH_WORDS = ('file', 'path', 'directory', 'folder', 'destination', 'output', 'filename')
 SHARED_PROVIDERS = tuple(sorted(set(SHARED.values())))
 STUDIO = 'src/schemaxis/studio_ui/windows/workbench/'
@@ -385,240 +385,7 @@ def _object_like(schema, node, depth=0):
     return any(_object_like(schema, branch, depth + 1) for branch in node.get('anyOf', []) + node.get('oneOf', []))
 
 
-def scalar_collection_member(schema, member):
-    from schemaxis.studio_catalogue import literal_schema
-    literal = literal_schema(_resolve(schema, member))
-    return literal.get('type') in ('string', 'number', 'integer', 'boolean', 'null')
-
-
-def _ordered_blender_unit(anchor):
-    steps = r'/properties/meshEdits/items/properties/steps/items'
-    if re.search(steps + r'(?:/oneOf/[0-9]+)?$', anchor):
-        return dimension('derived', 'not-applicable', 'ordered Blender mesh edit stages',
-                         classification='sequential', qualification='not-required',
-                         rationale='Each stage consumes the mesh produced by the previous stage.',
-                         evidence=['src/schemaxis/adaptors/blender/mesh_edits.py'])
-    if re.search(r'/properties/tracks/items/oneOf/[0-9]+/properties/keys/items$', anchor):
-        motion = 'production_motion.py' if '/properties/clips/items' in anchor else 'production.py'
-        return dimension('derived', 'not-applicable', 'ordered Blender channel keyframes',
-                         classification='collection', qualification='not-required',
-                         rationale='Unique, increasing frame values form the single declared channel track.',
-                         evidence=['src/schemaxis/adaptors/blender/' + motion])
-    if re.search(r'/properties/(?:tracks|constraints)/items/oneOf/\d+$', anchor):
-        return dimension('derived', 'not-implemented', 'Blender animation or constraint ownership',
-                         classification='conditional',
-                         rationale='Tracks have exclusive target and channel bindings. Constraints participate in the owner’s ordered stack.',
-                         evidence=['src/schemaxis/adaptors/blender/production.py',
-                                   'src/schemaxis/adaptors/blender/production_motion.py',
-                                   'src/schemaxis/adaptors/blender/production_native.py'])
-    patterns = (
-        (r'/properties/attributes/items/oneOf/\d+/properties/entries/items$', 'Sparse indices and values populate one named attribute.', 'mesh_data.py'),
-        (r'/properties/splines/items(?:/oneOf/\d+)?(?:/properties/points/items)?$', 'Ordered points define segments of one owned curve.', 'spline.py'),
-        (r'/properties/(?:geometryGraphs/items|materialGraphs/items|compositor|nodeGroups/items)/properties/links/items$',
-         'A link connects two existing sockets inside the same graph.', 'node_catalogue.py'),
-    )
-    for pattern, rationale, filename in patterns:
-        if re.search(pattern, anchor):
-            return dimension('derived', 'not-applicable', 'Blender member of a compound value',
-                             classification='collection', qualification='not-required', rationale=rationale,
-                             evidence=['src/schemaxis/adaptors/blender/' + filename])
-    return None
-
-
-_ADAPTOR_NESTED_RULES = {
-    'apachearrow': (
-        (r'/properties/where/items$', 'collection', 'The predicates filter one input table together.'),
-        (r'/properties/columns/items$', 'conditional', 'The column declarations must match the captured input table header.'),
-    ),
-    'blender': (
-        (r'/properties/(?:hierarchy|collections|regions|slots)/items$', 'collection',
-         'These entries express the association or ordering inside an existing owner.'),
-        (r'/properties/values/additionalProperties$', 'collection', 'The key identifies a socket of the existing group node.'),
-        (r'/properties/(?:meshEdits|intents)/items$', 'conditional',
-         'Each intent requires a distinct or compatible target and ordered geometry or motion edits.'),
-        (r'/\$defs/options-(?:lathe|polylineTube)/properties/(?:points|profile)/anyOf/0/items$', 'collection',
-         'The entries are coordinates of one ordered profile.'),
-        (r'/properties/(?:geometryBindings|materialBindings|meshData|shapeKeys|cloth|skin|rigidBodies)/items$', 'conditional',
-         'An instance must select a separate compatible owner. The existing association is used for that owner.'),
-        (r'/properties/(?:layers|clips)/items(?:/properties/bindings/items)?$', 'conditional',
-         'These items describe an animation stack or its target bindings; layer order and overlap must be checked.'),
-        (r'/properties/(?:materialGraphs|geometryGraphs|nodeGroups|rigs)/items$', 'collection',
-         'The member owns a complete graph or hierarchy. Its separately authorable children carry their own policies.'),
-        (r'/properties/nodeGroups/items/properties/(?:inputs|outputs|nodes)/items$', 'conditional',
-         'New entries need typed socket identifiers and compatible graph links within the group.'),
-        (r'/properties/(?:renderBundles|simulationCaches)/items(?:/properties/outputs/items(?:/anyOf/\d+)?(?:/properties/layers/items)?)?$',
-         'conditional', 'Publishing another member requires a compatible frame range, target and independent output ownership.'),
-        (r'/properties/(?:materialAovs|renderLightgroups|materialAssignments)/items(?:/oneOf/\d+)?$', 'conditional',
-         'The selected assignment targets a named owner with a checked binding namespace.'),
-        (r'/properties/(?:offsets|weights|mask)/items$', 'collection',
-         'These entries contribute to the same mesh deformation or skin binding.'),
-    ),
-    'calc': (
-        (r'/properties/terms/items$', 'collection', 'Terms form one linear requirement.'),
-        (r'/properties/columns/items$', 'conditional', 'Adding a column requires matching values in the captured table rows.'),
-    ),
-    'cantera': (
-        (r'/properties/composition/items$', 'collection', 'The entries make up one normalized mixture.'),
-    ),
-    'elmer': (
-        (r'/properties/layers/items$', 'sequential', 'Layer order defines the assembled material stack.'),
-    ),
-    'exiftool': (
-        (r'/properties/(?:assumedOffsets|references|simultaneous|shifts|positions|corrections|itemOverrides)/items$', 'collection',
-         'These values supply the observations, assignments or corrections for one metadata operation.'),
-        (r'/properties/set/properties/languages/items$', 'collection',
-         'The localized strings are members of one authored field value.'),
-        (r'/properties/(?:groups/properties/members|itemEdits)/items$', 'conditional',
-         'Each entry must bind to an existing media ID or declared clock group without competing assignments.'),
-    ),
-    'freecad': (
-        (r'^/properties/(?:supports|loads)/items(?:/anyOf/\d+)?$', 'conditional',
-         'The named analysis record must resolve to an admissible face or load target without incompatible constraints.'),
-        (r'/properties/(?:mounts|parameters|formulas|inputs)/additionalProperties(?:/properties/position/items)?$',
-         'conditional', 'The map key owns an attachment or binding referenced by other document fields.'),
-        (r'/properties/faces/items/anyOf/\d+$', 'collection', 'The selector contributes one face of the owning operation.'),
-        (r'^/properties/(?:parts|components|joints)/items(?:/oneOf/\d+)?$', 'conditional',
-         'Added parts must be used and each component must join the one connected assembly.'),
-        (r'^/properties/operations/items(?:/oneOf/\d+)?$', 'sequential',
-         'The machining sequence consumes the stock state produced by previous operations.'),
-        (r'/properties/(?:spreadsheet|mounts)/.+/properties/terms/additionalProperties$', 'collection',
-         'Each term contributes to one compiled affine value.'),
-    ),
-    'getdp': (
-        (r'/properties/layers/items$', 'sequential', 'Layer order defines the assembled material stack.'),
-    ),
-    'gmsh': (
-        (r'/properties/(?:faceGroups|cylinderGroups)/items$', 'conditional',
-         'A new physical group must select its own admissible geometric entities and label.'),
-    ),
-    'gnuplot': (
-        (r'/properties/columns/items$', 'conditional', 'The declarations must match columns in the captured CSV header.'),
-    ),
-    'graphviz': (
-        (r'/properties/edges/items$', 'collection', 'An edge binds two existing nodes in the same graph.'),
-    ),
-    'hdf5': (
-        (r'/properties/(?:steps|fields|inputs|batches|dependencies|objects|links|edits|expectations|extracts)(?:/anyOf/\d+)?/items$',
-         'conditional', 'An instance requires distinct paths or bindings in the HDF5 file or source namespace.'),
-        (r'/properties/(?:dimensions|slices|where|targets)/items$', 'collection',
-         'Entries describe the axes, source selection or slice of one dataset operation.'),
-        (r'/properties/(?:external|sources|members|cells)/items$', 'collection',
-         'Entries together describe the storage, values or connectivity of one typed array.'),
-    ),
-    'imagej': (
-        (r'/properties/frames/items$', 'sequential', 'Frame order and sample times define one image series.'),
-    ),
-    'ngspice': (
-        (r'^/oneOf/[01]/properties/circuit/properties/(?:capacitors|resistors)/items$', 'collection',
-         'This operation alternative uses the shared circuit collection for authoring.'),
-        (r'^/oneOf/2/properties/circuit/properties/(?:capacitors|resistors)/items$', 'singleton',
-         'The RC step requires exactly one resistor and one capacitor.'),
-        (r'^/oneOf/[012]/properties/requirements/items$', 'collection',
-         'This operation alternative uses the shared requirements property for authoring.'),
-        (r'/properties/inductors/items$', 'conditional', 'Additional inductors must not form ideal loops or shorts.'),
-    ),
-    'numpy': (
-        (r'/properties/channels/items$', 'conditional', 'Channel declarations must match the captured signal dimensions.'),
-        (r'/properties/reconstructionRMS/items$', 'collection', 'The entries bound reconstructions of declared channels.'),
-    ),
-    'opensees': (
-        (r'/properties/loads/items$', 'collection', 'The entries assign forces to nodes of the same structural analysis.'),
-    ),
-    'oracle': (
-        (r'/properties/(?:terms|conditions|checks|on|groupBy|orderBy|values|arguments)/items$', 'collection',
-         'The entries make up one expression, condition, grouping or ordering contract.'),
-        (r'/properties/(?:foreignKeys|unique|joins|steps|set|computed)/items$', 'conditional',
-         'The entries must preserve existing key, target, expression and transaction dependencies.'),
-    ),
-    'paraview': (
-        (r'/\$defs/options-.+/properties/(?:selectors|cellArrays|regions|Functions)(?:/anyOf/\d+)+/items$', 'collection',
-         'The value is one entry in an existing selection, not a pipeline node.'),
-        (r'/properties/(?:QueryString|any|all)(?:/anyOf/\d+)*/items$', 'collection',
-         'Terms belong to one query expression.'),
-        (r'/properties/(?:appearances|measurements)/items(?:/additionalProperties)?$', 'collection',
-         'These entries configure appearance or measurement selections within the scene.'),
-    ),
-    'premiere': (
-        (r'/properties/clips/items$', 'conditional', 'An edited clip must preserve the source and timeline ranges.'),
-        (r'/properties/tracks/items$', 'conditional', 'The named track owns ordered clips and may be referenced by editorial checks.'),
-    ),
-    'qgis': (
-        (r'^/properties/(?:definitions|settings|dimensions)/', 'collection',
-         'These keys or members are shared configuration and expression values.'),
-        (r'/properties/aggregates/items$', 'collection', 'The aggregate selects one result column of its summary operation.'),
-    ),
-    'qpdf': (
-        (r'/properties/pages/items$', 'sequential', 'The entries are ordered pages of one document publication.'),
-    ),
-    'r': (
-        (r'/properties/predictors/items$', 'conditional', 'Predictor declarations must match columns of the captured data.'),
-        (r'/properties/requirements/items$', 'collection', 'Each fixed requirement form has its own authoring policy.'),
-    ),
-    'shotcut': (
-        (r'/properties/options/properties/assets/items$', 'conditional',
-         'The asset identity lives in the existing timeline and is referenced by clips.'),
-    ),
-    'sqlite': (
-        (r'/properties/foreignKeys/items$', 'conditional', 'A foreign key needs an earlier table and a matching primary key.'),
-    ),
-    'sox': (
-        (r'/properties/clips/items$', 'sequential', 'The clips are assembled in order into one audio output.'),
-    ),
-    'whispercpp': (
-        (r'/properties/(?:timings|corrections)/items$', 'collection',
-         'Time ranges and corrections apply to the same retained transcript.'),
-    ),
-    'workflow-design': (
-        (r'^/properties/(?:layout/properties/nodes/additionalProperties|connections/items)', 'collection',
-         'These entries describe layout or edges between already declared workflow operations.'),
-        (r'^/properties/(?:controllers|ports|parameters|outputs)/', 'conditional',
-         'The workflow designer must preserve all bindings, port contracts and controller dependencies.'),
-    ),
-}
-
-
-def _nested_adaptor_semantics(adaptor, anchor):
-    """Classify list members with an explicit adaptor-owned composition contract."""
-    for pattern, classification, rationale in _ADAPTOR_NESTED_RULES.get(adaptor, ()):
-        if re.search(pattern, anchor):
-            conditional = classification == 'conditional'
-            evidence = ('src/schemaxis/workflow_design.py' if adaptor == 'workflow-design'
-                        else registry.adaptor_source(adaptor, 'guidance.json'))
-            return dimension('derived', 'not-implemented' if conditional else 'not-applicable',
-                             'adaptor collection semantics', classification=classification,
-                             qualification='not-qualified' if conditional else 'not-required',
-                             rationale=rationale, evidence=[evidence])
-    return None
-
-
-def _blender_graph_variant(anchor, specification):
-    graph = r'/properties/(?:materialGraphs/items|geometryGraphs/items|compositor)/properties/nodes/items/oneOf/\d+$'
-    if not re.search(graph, anchor):
-        return None
-    props = specification.get('properties', {})
-    if props.get('kind', {}).get('const') == 'output':
-        return _singleton_multi_mode('Blender graph requires exactly one output')
-    if (set(props) <= {'id', 'kind', 'values', 'properties'}
-            and all(props.get(name, {}).get('properties') == {} for name in ('values', 'properties'))):
-        return dimension('derived', 'not-applicable', 'Blender graph node has no configurable settings',
-                         classification='independent-siblings', qualification='not-required',
-                         rationale='Name and edits to graph links distinguish these nodes.',
-                         evidence=['src/schemaxis/adaptors/blender/node_catalogue.py'])
-    return None
-
-
-def _closed_anonymous_member(schema, node):
-    spec = _resolve(schema, node)
-    props = spec.get('properties', {})
-    identity_or_target = {'id', 'name', 'label', 'alias', 'title', 'path', 'key', 'tag', 'identity', 'object',
-                          'item', 'node', 'source', 'target', 'slot', 'channel', 'index', 'header', 'frame',
-                          'table', 'parameter', 'column', 'address', 'mount', 'port', 'axis', 'selector'}
-    return (spec.get('type') == 'object' and spec.get('additionalProperties') is False
-            and bool(props) and not (identity_or_target & {key.casefold() for key in props})
-            and not any(key.lower().endswith(('id', 'name', 'path')) for key in props))
-
-
-def nested_units(schema, addresses, anchors, records):
+def nested_units(schema, addresses, anchors):
     """Nested collection members, map entries and discriminated variants not already anchored."""
     units = {}
     for address, node in addresses:
@@ -627,7 +394,7 @@ def nested_units(schema, addresses, anchors, records):
         branch = re.search(r'/(oneOf|anyOf)/\d+$', address)
         if branch and address not in anchors:
             found = _discriminators(node)
-            if found or records.get(address, {}).get('authoring', {}).get('multiMode'):
+            if found:
                 units[address] = ('nested-variant', found)
         items = node.get('items')
         target = address + '/items'
@@ -727,31 +494,12 @@ def _anchor_kind(schema, identity, specification):
     return _item_kind(schema, {'id': identity}, specification)
 
 
-def _catalogue_addresses(entries, definitions):
-    """Collect actual form addresses, including referenced member definitions."""
-    pending = [entry['schema'] for entry in entries if 'schema' in entry]
-    visited, addresses = set(), set()
-    while pending:
-        for _, field in fields(pending.pop()):
-            address = field.get('x-studio-guide', {}).get('address')
-            if address is not None:
-                addresses.add(address)
-            ref = field.get('$ref', '')
-            if ref.startswith('#/$defs/') and ref not in visited:
-                visited.add(ref)
-                key = ref.removeprefix('#/$defs/').replace('~1', '/').replace('~0', '~')
-                if key in definitions:
-                    pending.append(definitions[key])
-    return addresses
-
-
 def _route(collector, adaptor, version, role, schema, entries, declarations, guidance, evidence, definitions=None,
-           shared=False, local_roles=None):
+           shared=False):
     """Inventory one route: items, nested units, commands, every owned field, surfaces and gaps."""
     route_key = item_key(adaptor, version, 'route-root')
     addresses = list(shared_fields(version, schema) if shared else fields(schema))
     records = guidance.get('routes', {}).get(version, {}).get('fields', {})
-    projected_addresses = _catalogue_addresses(entries, definitions or {})
     anchors = _anchors(schema, addresses, declarations)
     items, order = {}, Counter()
     for entry in entries:
@@ -780,7 +528,7 @@ def _route(collector, adaptor, version, role, schema, entries, declarations, gui
         elif where not in anchors:
             anchors[where] = identity
             record['anchors'].append(where)
-    units = nested_units(schema, addresses, anchors, records)
+    units = nested_units(schema, addresses, anchors)
     parents = {}
     for address in sorted(units):
         identity = 'entity:' + address
@@ -792,35 +540,9 @@ def _route(collector, adaptor, version, role, schema, entries, declarations, gui
     owned, edges = {}, {}
     for address, node in addresses:
         status = records.get(address, {'status': 'pending'})['status']
-        projected_control = None
-        if definitions and node.get('type') == 'array':
-            definition = re.fullmatch(r'/\$defs/([^/]+)/properties/([^/]+)(?:/anyOf/0)?', address)
-            if definition:
-                key, field = (part.replace('~1', '/').replace('~0', '~') for part in definition.groups())
-                projected = definitions.get(key, {}).get('properties', {}).get(field, {})
-                kind = projected.get('x-studio-control', {}).get('kind')
-                if kind in ('reader-array-domain', 'file-subset', 'enum-subset'):
-                    projected_control = kind
-        direct_control = records.get(address, {}).get('control', {}).get('kind')
-        kind = classify(schema, address, node, direct_control or projected_control)
-        if local_roles and address in local_roles:
-            kind = local_roles[address]
-        control = (_control(records, address) or projected_control) if kind == 'subset-candidate' else None
+        kind = classify(schema, address, node, records.get(address, {}).get('control', {}).get('kind'))
+        control = _control(records, address) if kind == 'subset-candidate' else None
         identity = owner(anchors, address)
-        parent, _, field = address.rpartition('/properties/')
-        owning_item = items.get(identity, {})
-        entry = owning_item.get('entry')
-        if not control and kind == 'subset-candidate' and entry and parent in owning_item['anchors']:
-            projected = entry['schema'].get('properties', {}).get(field, {})
-            if projected.get('x-studio-control', {}).get('kind') == 'enum-subset':
-                control = 'enum-subset'
-        if not shared and kind == 'subset-candidate' and not control and enumerated_subset(node):
-            editor_owner = identity
-            while editor_owner in parents:
-                _, _, editor_owner, _ = split_key(parents[editor_owner])
-            owning_item = items.get(editor_owner, {}).get('entry')
-            if owning_item and owning_item.get('at'):
-                control = 'enum-subset'
         owned.setdefault(identity, []).append((address, kind, status, control, node,
                                                guide_semantics(records.get(address))))
         target = node.get('$ref')
@@ -838,22 +560,7 @@ def _route(collector, adaptor, version, role, schema, entries, declarations, gui
                 surfaces.setdefault(identity, []).append((address, kind, control))
                 port = declarations.get(operation, {}).get('inputs', {}).get(address.split('/')[-1]) \
                     if kind == 'reference' and '/inputs/properties/' in address else None
-                readback_domain = False
-                tuple_size = None
-                if kind == 'subset-candidate':
-                    option_path = re.fullmatch(r'/\$defs/options-([^/]+)/properties/([^/]+)(?:/anyOf/0)?', address)
-                    if option_path:
-                        operation_key, option_key = option_path.groups()
-                        binding = declarations.get(operation_key, {}).get('options', {}).get(option_key, {})
-                        tuple_size = binding.get('tupleSize')
-                    elif operation and address.startswith('/$defs/readback/'):
-                        field = address.rsplit('/', 1)[-1].replace('~1', '/').replace('~0', '~')
-                        binding = declarations.get(operation, {}).get('options', {}).get(field, {})
-                        tuple_size = binding.get('tupleSize')
-                        domains = set(binding.get('nativeDomains', ()))
-                        readback_domain = bool(domains & {'vtkSMArraySelectionDomain', 'vtkSMDataAssemblyDomain'})
-                collector.surfaces.append(_surface(adaptor, version, identity, address, kind, control, node, port,
-                                                   readback_domain=readback_domain, tuple_size=tuple_size))
+                collector.surfaces.append(_surface(adaptor, version, identity, address, kind, control, node, port))
     stale = sorted(address for address in records if address not in nodes)
     for address in stale:
         collector.gap(surface_key(adaptor, version, 'route-root', address), 'guidance-stale-address',
@@ -869,101 +576,10 @@ def _route(collector, adaptor, version, role, schema, entries, declarations, gui
         reachable = _reachable(identity, edges)
         row = _item(adaptor, version, identity, kind, entry, record['anchors'], owned.get(identity, []),
                     reachable, surfaces, declarations, guidance, definitions or {}, shared)
-        if kind in ('operation-writer', 'hook-item'):
-            projected = (entry or {}).get('schema', {}).get('x-studio-guide', {}).get('authoring', {})
-            if 'multiMode' in projected:
-                source = {**entry, 'authoringBasis': 'adaptor Studio catalogue'} if kind == 'operation-writer' else entry
-                row['multiMode'] = _multi_mode(kind, projected, adaptor, source)
-                row['naming'] = _naming(kind, source, projected, _properties(entry), has_identity=True,
-                                        definitions=definitions or {}, adaptor=adaptor)
-                row['authoring']['quickRows'] = 'projected'
-                row['authoring']['studioEdit'] = 'projected'
         if 'unit' in record:
             row['parent'] = parents[identity]
             if record['unit'][1]:
                 row['discriminator'] = record['unit'][1]
-            anchor = record['anchors'][0]
-            container = nodes.get(anchor.removesuffix('/items'), {})
-            reference = specification.get('$ref', '').removeprefix('#')
-            policy = records.get(anchor, {}).get('authoring', records.get(reference, {}).get('authoring', {}))
-            member_settings = kind in ('nested-member', 'nested-variant') and re.search(
-                r'/items(?:/(oneOf|anyOf)/[0-9]+)?$', anchor)
-            if member_settings and anchor in projected_addresses and 'naming' in policy:
-                row['naming'] = _naming(kind, {}, policy, _resolve(schema, specification).get('properties', {}),
-                                        has_identity=True, definitions=definitions or {}, adaptor=adaptor)
-            elif member_settings and 'naming' in policy:
-                row['naming'] = dimension('derived', 'not-applicable', 'validator copy of projected member',
-                                           rationale='Settings uses the shared member schema at a different address.')
-            if member_settings and 'multiMode' in policy and anchor not in projected_addresses:
-                row['multiMode'] = dimension('derived', 'not-applicable', 'validator copy of projected member',
-                                             classification='collection', qualification='not-required',
-                                             rationale='The Add catalogue edits the shared member through another schema address.')
-            elif member_settings and 'multiMode' in policy:
-                row['multiMode'] = _multi_mode(kind, policy, adaptor, None)
-                if policy.get('identityField') is False:
-                    row['naming'] = dimension('derived', 'not-applicable', 'declared unnamed member',
-                                              rationale='The member is authored through its settings and has no separate Name.')
-                row['authoring']['quickRows'] = 'projected'
-                row['authoring']['studioEdit'] = 'projected'
-                if policy['multiMode'].get('batchPath', policy['multiMode'].get('path')):
-                    row['authoring']['batch'] = 'projected'
-            elif kind == 'nested-member' and container.get('type') == 'array' and container.get('maxItems') == 1:
-                row['multiMode'] = _singleton_multi_mode('declared nested collection maxItems')
-            elif kind == 'nested-variant' and re.search(r'/properties/[^/]+(?:/(?:anyOf|oneOf)/[0-9]+)+$', anchor):
-                row['multiMode'] = _singleton_multi_mode('declared alternative for one property')
-            elif kind == 'nested-variant' and re.fullmatch(r'(?:/(?:anyOf|oneOf)/[0-9]+)+', anchor):
-                row['multiMode'] = _singleton_multi_mode('declared document alternative')
-            elif (kind == 'nested-member' and (alternatives := specification.get('oneOf', []) + specification.get('anyOf', []))
-                  and all(_discriminators(branch) for branch in alternatives)):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'discriminated collection member',
-                                             classification='collection', qualification='not-required',
-                                             rationale='Each member has a fixed kind and its variant carries the authoring policy.')
-            elif kind == 'nested-member' and scalar_collection_member(schema, specification):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'literal scalar collection member',
-                                             classification='collection',
-                                             rationale='The scalar is a value in its containing list, not an independent element.')
-            elif (kind == 'nested-member'
-                  and re.search(r'/properties/inputs/properties/[^/]+(?:/(?:oneOf|anyOf)/[0-9]+)*/items$', anchor)
-                  and split_key(parents[identity])[2].startswith('operation:')):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'pipeline input reference',
-                                             classification='collection', qualification='not-required',
-                                             rationale='An entry selects an existing output port for the owning operation.')
-            elif (re.match(r'^/\$defs/(?:json|runtime|runtimeValue)/', anchor)
-                  or adaptor == 'workflow' and re.match(
-                      r'^/\$defs/(?:analytic|composition|expression|authorArray|authorData|authorObject|numericTree)/', anchor)):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'literal or runtime value grammar',
-                                             classification='not-an-element', qualification='not-required',
-                                             rationale='This item describes a value consumed inside another element.')
-            elif (match := re.match(r'^/oneOf/[0-9]+(/properties/.+)$', anchor)) and match[1] in nodes \
-                    and schema_semantic(specification) == schema_semantic(nodes[match[1]]):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'duplicate operation schema member',
-                                             classification='not-an-element', qualification='not-required',
-                                             rationale='The matching root property is the shared authoring location.',
-                                             current=match[1])
-            elif adaptor == 'freecad' and '/properties/drive/properties/' in anchor:
-                row['multiMode'] = dimension('derived', 'not-applicable', 'FreeCAD affine binding grammar',
-                                             classification='collection', qualification='not-required',
-                                             rationale='Each term contributes to the affine value of one driven option.',
-                                             evidence=['src/schemaxis/adaptors/freecad/parameters.py'])
-            elif (adaptor == 'freecad' and
-                  re.search(r'/properties/(?:geometry|constraints|holder)/items(?:/(?:anyOf|oneOf)/[0-9]+)?$', anchor)):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'FreeCAD compound geometry settings',
-                                             classification='collection', qualification='not-required',
-                                             rationale='The entries describe one sketch or tool envelope in their declared order.')
-            elif adaptor == 'blender' and kind == 'nested-variant' and (graph := _blender_graph_variant(anchor, specification)):
-                row['multiMode'] = graph
-            elif adaptor == 'blender' and (ordered := _ordered_blender_unit(anchor)):
-                row['multiMode'] = ordered
-            elif (semantics := _nested_adaptor_semantics(adaptor, anchor)):
-                row['multiMode'] = semantics
-            elif kind in ('nested-member', 'nested-variant') and _closed_anonymous_member(schema, specification):
-                row['multiMode'] = dimension('derived', 'not-applicable', 'closed anonymous member',
-                                             classification='collection', qualification='not-required',
-                                             rationale='The record has no member identity field. It is part of its containing value.')
-        if row['naming']['implementation'] == 'unknown':
-            naming_scope = _naming_scope(schema, specification, kind, row['multiMode'])
-            if naming_scope:
-                row['naming'] = naming_scope
         operations += kind.startswith('operation-') and kind != 'operation-unprojected'
         if kind == 'operation-unprojected' and role == 'primary':
             row['gaps'].append('declaration-not-projected')
@@ -1020,9 +636,6 @@ def _commands(collector, adaptor, version, declarations, owned):
             for dimension_name in DIMENSIONS:
                 row[dimension_name] = dimension(basis='native command declaration; stateful semantics unassessed',
                                                 classification='unclassified' if dimension_name == 'multiMode' else None)
-            row['multiMode'] = dimension('derived', 'not-applicable', 'command executes on an existing proxy',
-                                         classification='sequential', qualification='not-required',
-                                         rationale='An invocation participates in the owning node visit and creates no sibling node.')
             row['authoring'] = _authoring('native-command', None, {})
             if not projected:
                 row['gaps'].append('command-not-enumerated')
@@ -1061,32 +674,10 @@ def _reachable(identity, edges):
     return sorted(seen)
 
 
-def _surface(adaptor, version, identity, address, kind, control, node, port=None, *, readback_domain=False, tuple_size=None):
+def _surface(adaptor, version, identity, address, kind, control, node, port=None):
     """A field-level authoring surface with independent records for all four dimensions."""
     if kind == 'subset-candidate' and control in SUBSET_CONTROLS:
         primary = dimension('derived', 'implemented', 'guidance control ' + control + ' renders the shared subset selector')
-    elif kind == 'subset-candidate' and control == 'enum-subset':
-        primary = dimension('derived', 'implemented', 'Studio catalogue supplies literal choices for the shared subset picker')
-    elif kind == 'subset-candidate' and readback_domain:
-        primary = dimension('derived', 'not-applicable', 'automatic reader runs on the written artifact',
-                            rationale='Readback names are available after the export writes its managed file.')
-    elif kind == 'subset-candidate' and tuple_size and tuple_size > 1:
-        primary = dimension('derived', 'not-applicable', 'declared native tuples',
-                            rationale='Entries encode complete ordered tuples rather than individually selected names.')
-    elif kind == 'subset-candidate' and address.endswith('/properties/onVisit'):
-        primary = dimension('derived', 'not-applicable', 'ordered invocation list',
-                            rationale='The pipeline executes each command occurrence in order, including repeats.')
-    elif (kind == 'subset-candidate' and adaptor == 'exiftool'
-          and re.search(r'/properties/edits/properties/(creator/properties/set|keywords/properties/(set|add))$', address)):
-        primary = dimension('derived', 'not-applicable', 'authored metadata text',
-                            rationale='The author supplies new creator or keyword text directly.')
-    elif (kind == 'subset-candidate' and adaptor == 'zstandard'
-          and re.search(r'/properties/fileSet/properties/(include|exclude)$', address)):
-        primary = dimension('derived', 'not-applicable', 'authored file selection patterns',
-                            rationale='The authored patterns match names when the directory is captured.')
-    elif kind == 'subset-candidate' and node.get('maxItems') == 1:
-        primary = dimension('derived', 'not-applicable', 'declared selection limit',
-                            rationale='The field accepts at most one value, so a multi-selection picker does not apply.')
     elif kind == 'subset-candidate':
         primary = dimension(basis='structural: array of string choices')
     elif kind == 'path':
@@ -1102,10 +693,6 @@ def _surface(adaptor, version, identity, address, kind, control, node, port=None
         row['constraints'] = constraints
     if port:
         row['port'] = {key: port[key] for key in PORT_KEYS if key in port}
-        if port.get('multiple'):
-            row['subset'] = dimension('derived', 'implemented', 'declared multi-input port',
-                                      rationale='Studio offers compatible named inputs and preserves selection order.')
-            control = 'input-subset'
     if control:
         row['control'] = control
     return row
@@ -1128,7 +715,7 @@ def _item(adaptor, version, identity, kind, entry, anchors, rows, reachable, sur
     key = item_key(adaptor, version, identity)
     operation = identity.split('@')[0][len('operation:'):] if identity.startswith('operation:') else None
     record = guidance.get('operations', {}).get(operation, {}) if operation else {}
-    authoring = entry.get('authoring', record.get('authoring', {})) if entry else {}
+    authoring = record.get('authoring', {}) if entry else {}
     found = list(surfaces.get(identity, []))
     for other in reachable:
         found.extend(surfaces.get(other, []))
@@ -1180,8 +767,8 @@ def _item(adaptor, version, identity, kind, entry, anchors, rows, reachable, sur
             row[name] = dimension(basis=basis, classification='unclassified' if name == 'multiMode' else None)
     else:
         row['naming'] = _naming(kind, entry, authoring, top, has_identity, definitions, adaptor)
-        row['renaming'] = _renaming(kind, identity, top, has_identity, entry)
-        row['multiMode'] = _multi_mode(kind, authoring, adaptor, entry)
+        row['renaming'] = _renaming(kind, identity, top, has_identity, authoring)
+        row['multiMode'] = _multi_mode(kind, authoring, adaptor)
         row['subset'] = _subset(kind, counts['subset-candidate'], controls)
     row['authoring'] = _authoring(kind, entry, authoring)
     return row
@@ -1195,11 +782,9 @@ def _authoring(kind, entry, authoring):
         add = 'missing'
     else:
         add = 'not-projected'
-    multi = 'projected' if 'multiMode' in authoring and entry and entry.get('at') in ('/nodes/-', '/scenes/-') else 'not-projected'
-    policy = authoring.get('multiMode', {})
-    batch = multi if policy.get('batchPath', policy.get('path')) else 'not-projected'
+    multi = 'projected' if 'multiMode' in authoring and entry and entry.get('at') == '/nodes/-' else 'not-projected'
     return {'studioAdd': add, 'studioEdit': 'unassessed', 'studioProperties': 'unassessed', 'quickRows': multi,
-            'batch': batch, 'core': 'unassessed', 'cli': 'unassessed', 'console': 'unassessed', 'ai': 'unassessed'}
+            'batch': multi, 'core': 'unassessed', 'cli': 'unassessed', 'console': 'unassessed', 'ai': 'unassessed'}
 
 
 def _projection(entry, kind, shared):
@@ -1220,12 +805,8 @@ def _naming(kind, entry, authoring, top, has_identity, definitions, adaptor):
                          rationale='not an insertable element; nested units and identities have their own rows')
     if 'naming' in authoring:
         policy = authoring['naming']
-        candidates = ([policy['path']] if 'path' in policy else
-                      [field['path'] for field in authoring['instanceFields'] if field.get('style') != 'omit'])
-        current = policy['style'] + ' of ' + policy['path'] if 'path' in policy else 'Ordered distinguishing settings'
-        source = entry.get('authoringBasis', 'guidance authoring.naming')
-        return dimension('derived', 'implemented', source, current=current,
-                         candidates=candidates, evidence=[registry.adaptor_source(adaptor, 'guidance.json'), STUDIO + 'element-authoring.mjs'])
+        return dimension('derived', 'implemented', 'guidance authoring.naming', current=policy['style'] + ' of ' + policy['path'],
+                         candidates=[policy['path']], evidence=[registry.adaptor_source(adaptor, 'guidance.json'), STUDIO + 'element-authoring.mjs'])
     if entry and 'id' in top and entry.get('at') == '/nodes/-' and _options_file(entry, definitions):
         return dimension(implementation='generic-rule', basis='Studio parent-folder and file-stem rule for options.file',
                          current='folder_stem from options.file, else operation name plus counter',
@@ -1248,31 +829,7 @@ def _anonymous(kind, has_identity):
     return dimension(basis='structural: identity fields are owned by this item')
 
 
-def _naming_scope(schema, specification, kind, multi_mode):
-    """A Name belongs to an authored instance or a map key, not its value fields."""
-    basis = multi_mode['basis']
-    if basis in ('declared alternative for one property', 'declared document alternative',
-                 'discriminated collection member', 'duplicate operation schema member', 'validator copy of projected member'):
-        return dimension('derived', 'not-applicable', 'shared naming location',
-                         rationale='This schema branch does not create a separate Name. Its owning form or member has the editable field.')
-    if kind in ('native-command', 'operation-selector', 'hook-item'):
-        return dimension('derived', 'not-applicable', 'command or settings projection',
-                         rationale='The action configures an existing owner or selects a declared operation. It declares no new Name.')
-    if kind in ('document-collection', 'document-map', 'document-setting'):
-        return dimension('derived', 'not-applicable', 'document setting or collection wrapper',
-                         rationale='The property has no Name of its own. The editor uses its declared key and assesses its members separately.')
-    if kind not in ('nested-member', 'nested-variant', 'document-singleton'):
-        return None
-    current = _resolve(schema, specification)
-    alternatives = current.get('anyOf', []) + current.get('oneOf', []) or [current]
-    own_fields = {'id', 'name', 'alias', 'label', 'title'}
-    if any(own_fields & set(_resolve(schema, branch).get('properties', {})) for branch in alternatives):
-        return None
-    return dimension('derived', 'not-applicable', 'schema has no member Name field',
-                     rationale='The member carries typed settings, values or references without declaring a separate Name.')
-
-
-def _renaming(kind, identity, top, has_identity, entry):
+def _renaming(kind, identity, top, has_identity, authoring):
     if kind in NOT_ELEMENTS:
         return dimension('derived', 'not-applicable', 'structural', rationale='not an insertable element')
     if kind == 'document-map' and identity[len('document:'):] in SECTIONS:
@@ -1281,48 +838,24 @@ def _renaming(kind, identity, top, has_identity, entry):
                          referenceScope='expression bindings in the selected document scope',
                          evidence=['src/schemaxis/spatial_rename.py'])
     if 'id' in top:
-        if entry and entry.get('at') == '/nodes/-':
-            return dimension('derived', 'not-implemented', 'Studio Settings preserves saved node identifiers',
-                             current='Saved node Names are fixed in Settings and compact rows.',
-                             evidence=[STUDIO + 'operation-form.mjs', STUDIO + 'multi-mode.mjs'])
+        if 'multiMode' in authoring:
+            return dimension('derived', 'defect', 'Studio forms; legacy multi-mode Name lock',
+                             current='saved multi-mode rows lock the Name; single forms rename without updating references',
+                             evidence=[STUDIO + 'operation-form.mjs'])
         return dimension('derived', 'not-implemented', 'Studio forms; no reference-aware rename transaction',
                          current='Name editable; references are not updated', evidence=[STUDIO + 'operation-form.mjs'])
     return _anonymous(kind, has_identity)
 
 
-def _singleton_multi_mode(basis):
-    return dimension('derived', 'not-applicable', basis, classification='singleton',
-                     rationale='The containing field permits at most one instance.')
-
-
-def _multi_mode(kind, authoring, adaptor, entry):
+def _multi_mode(kind, authoring, adaptor):
     if kind in NOT_ELEMENTS:
         return dimension('derived', 'not-applicable', 'structural', classification='not-an-element',
                          rationale='not an insertable element')
-    limit = (entry or {}).get('collectionLimit', {})
-    if limit.get('maxItems') == 1 and 'multiMode' not in authoring:
-        return _singleton_multi_mode('declared parent collection maxItems')
     if 'multiMode' in authoring:
         policy = authoring['multiMode']
-        varying = [field['path'] for field in authoring['instanceFields']] if 'instanceFields' in authoring else [policy['path']]
-        batch = policy.get('batchPath', policy.get('path'))
-        current = 'Exact-list Batch at ' + batch if batch else 'Compact rows'
-        source = (entry or {}).get('authoringBasis', 'guidance authoring.multiMode')
-        classification = 'conditional' if authoring.get('when') or policy.get('validatePlan') else 'independent-siblings'
-        return dimension('derived', 'implemented', source, classification=classification,
-                         rationale=policy['rationale'], varying=varying, current=current,
+        return dimension('derived', 'implemented', 'guidance authoring.multiMode', classification='independent-siblings',
+                         rationale=policy['rationale'], varying=[policy['path']], current=policy['grouping'],
                          evidence=[registry.adaptor_source(adaptor, 'guidance.json'), STUDIO + 'multi-mode.mjs'])
-    if kind == 'operation-selector':
-        return _singleton_multi_mode('declared document operation discriminator')
-    if kind == 'operation-writer':
-        return dimension('derived', 'not-implemented', 'writer publishes to an owned destination',
-                         classification='side-effect',
-                         rationale='Batch publication requires separate destinations and explicit ownership checks.')
-    if (kind in ('document-collection', 'document-map', 'document-setting') and entry
-            and not entry.get('at', '').endswith('/-')):
-        return dimension('derived', 'not-applicable', 'one document property owns the collection or setting',
-                         classification='collection' if kind != 'document-setting' else 'singleton',
-                         rationale='The form edits the enclosing property. Individual members have their own inventory rows.')
     if kind == 'document-singleton':
         return dimension('derived', 'not-applicable', 'structural: document property holds a single value',
                          classification='singleton',
@@ -1375,23 +908,15 @@ def _registered(collector, adaptor):
             projected, entries = {'definitions': {}}, []
         owned = declarations if role == 'primary' else _declared_in(schema, declarations)
         first_item = len(collector.items)
-        policy, local_roles = None, {}
-        binding = route.get('authoringReferences')
-        if binding:
+        _route(collector, adaptor, version, role, schema, entries, owned, guidance, evidence, projected['definitions'])
+        if route.get('authoringReferences'):
             from schemaxis.identity_policy import for_route
             try:
                 policy = for_route(adaptor, route)
             except SchemaxisError as error:
                 collector.gap(item_key(adaptor, version, 'route-root'), 'identity-policy-invalid', error.fault.message)
-            if policy:
-                for projection in policy['projection'].values():
-                    if projection.get('domain') == 'owner-local':
-                        local_roles.update(dict.fromkeys(projection['identitySchemas'], 'identity'))
-                        local_roles.update(dict.fromkeys(projection['referenceSchemas'], 'reference'))
-        _route(collector, adaptor, version, role, schema, entries, owned, guidance, evidence, projected['definitions'],
-               local_roles=local_roles)
-        if policy:
-            record_identity_policy(collector, first_item, policy, binding)
+            else:
+                record_identity_policy(collector, first_item, policy, route['authoringReferences'])
     for version in sorted(set(guidance.get('routes', {})) - set(meta['routes'])):
         collector.gap(item_key(adaptor, version, 'route-root'), 'guidance-route-unregistered',
                       'guidance.json holds a route the adaptor does not register')
@@ -1402,37 +927,16 @@ def _registered(collector, adaptor):
 
 def record_identity_policy(collector, first_item, policy, binding):
     """Fingerprint admitted policy data; projection alone grants no implementation credit."""
-    contract = fingerprint(policy)
-    route = collector.routes[-1]
-    route['identityReferences'] = {'binding': binding, 'contract': contract, 'data': policy}
-    items = {row['key']: row for row in collector.items[first_item:]}
-    local = {identity: projection for identity, projection in policy['projection'].items()
-             if projection.get('domain') == 'owner-local'}
-    if local:
-        for surface in collector.surfaces:
-            adaptor, version, owner, address = split_key(surface['key'])
-            item = item_key(adaptor, version, owner)
-            if item not in items:
-                continue
-            for identity, projection in local.items():
-                role = ('target' if address in projection['identitySchemas'] else
-                        'consumer' if address in projection['referenceSchemas'] else None)
-                if role:
-                    record = {'binding': binding, 'contract': contract, 'domain': 'owner-local', 'role': role,
-                              'owner': item_key(route['adaptor'], route['route'], 'operation:' + projection['operation'])}
-                    surface.setdefault('identityReferences', {})[identity] = record
-                    items[item].setdefault('identityReferences', {})[identity] = record
+    collector.routes[-1]['identityReferences'] = {'binding': binding, 'contract': fingerprint(policy), 'data': policy}
     for row in collector.items[first_item:]:
         operation = row.get('operation')
         for identity, projection in policy['projection'].items():
-            if identity in local:
-                continue
             category = ('operations' if operation in projection['operations'] else
                         'writers' if operation in projection['writers'] else None)
             if category is not None:
                 row.setdefault('identityReferences', {})[identity] = {
                     'binding': binding, 'target': category == 'operations',
-                    'ports': projection[category][operation], 'contract': contract}
+                    'ports': projection[category][operation], 'contract': fingerprint(policy)}
 
 
 def _declared_in(schema, declarations):

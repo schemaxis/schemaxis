@@ -87,6 +87,7 @@ export const startWindow = {
         : 'Choose a workflow template, enter its parameters and run it.';
       mount(actions,
         action('play', 'Run a template', 'Fill in parameters and produce outputs', () => ctx.windows.open('runner')),
+        action('folder', 'Open input', 'Inspect an input, template or case parameters', () => ctx.bus.emit('open-file')),
         action('folder', 'Results', 'Browse outputs from earlier runs', () => ctx.openResults()),
         action('help', 'Help', 'Guides and adaptor references', () => ctx.openHelp()));
       const server = ctx.store.get().server;

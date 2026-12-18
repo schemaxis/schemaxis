@@ -140,7 +140,7 @@ export function createCanvas(ctx, model, handlers) {
 
   api.setViewport = (viewport, {persist = true} = {}) => {
     model.store.set({viewport});
-    if (persist) {
+    if (persist && model.writable()) {
       unsavedViewport = true;
       saveViewport();
     }

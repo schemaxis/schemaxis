@@ -2,7 +2,7 @@
 // Exact subsets of declared choices. Filtering never changes the selection.
 import {h, mount} from '../../lib/dom.mjs';
 
-export function subsetChips({choices, initial = [], label, choiceNoun = 'pipeline objects', preserveOrder = false, onChange = () => {}}) {
+export function subsetChips({choices, initial = [], label, onChange = () => {}}) {
   let selected = new Set(initial), anchor, anchorSelected = true;
   let all;
   function refreshChoices() {
@@ -12,9 +12,9 @@ export function subsetChips({choices, initial = [], label, choiceNoun = 'pipelin
   refreshChoices();
   const list = h('div', {class: 'scene-subset-chips'});
   const status = h('p', {class: 'wb-help', role: 'status'});
-  const search = h('input', {class: 'input', type: 'search', placeholder: `Filter ${choiceNoun}…`, 'aria-label': `Filter ${label}`, onInput: render});
+  const search = h('input', {class: 'input', type: 'search', placeholder: 'Filter pipeline objects…', 'aria-label': `Filter ${label}`, onInput: render});
   const shown = () => all.filter(item => `${item.id} ${item.label}`.toLowerCase().includes(search.value.toLowerCase()));
-  const read = () => preserveOrder ? [...selected] : all.filter(item => selected.has(item.id)).map(item => item.id);
+  const read = () => all.filter(item => selected.has(item.id)).map(item => item.id);
   function change(ids, checked) {
     ids.forEach(id => checked ? selected.add(id) : selected.delete(id));
     render(); onChange(read()); element.dispatchEvent(new Event('change', {bubbles: true}));
@@ -29,7 +29,7 @@ export function subsetChips({choices, initial = [], label, choiceNoun = 'pipelin
     h('p', {class: 'wb-help'}, 'Click to toggle. Shift-click selects a range. Drag to select; Ctrl/Cmd-drag toggles. Choices are saved by name.'));
   function render() {
     const visible = shown();
-    status.textContent = `${selected.size} selected · ${choices.length} ${choiceNoun} · ${visible.length} shown`;
+    status.textContent = `${selected.size} selected · ${choices.length} pipeline objects · ${visible.length} shown`;
     mount(list, visible.map(item => h('button', {type: 'button', class: ['wb-case-name', item.missing && 'scene-missing'],
       dataset: {name: item.id}, 'aria-label': `${label}: ${item.id}`, 'aria-pressed': String(selected.has(item.id)),
       onClick: event => {
@@ -38,7 +38,7 @@ export function subsetChips({choices, initial = [], label, choiceNoun = 'pipelin
           change(visible.slice(Math.min(a,b), Math.max(a,b)+1).map(row => row.id), anchorSelected);
         } else { anchor = item.id; anchorSelected = !selected.has(item.id); change([item.id], anchorSelected); }
         [...list.querySelectorAll('button')].find(node => node.dataset.name === item.id)?.focus({preventScroll: true});
-      }}, item.label || item.id)), !visible.length ? h('p', {class: 'wb-help'}, `No matching ${choiceNoun}.`) : null);
+      }}, item.label || item.id)), !visible.length ? h('p', {class: 'wb-help'}, 'No matching pipeline objects.') : null);
   }
   let drag, suppressClick = false;
   function finish(apply) {
@@ -75,9 +75,5 @@ export function subsetChips({choices, initial = [], label, choiceNoun = 'pipelin
   list.addEventListener('keydown', event => { if (event.key === 'Escape' && drag?.box) { event.stopPropagation(); finish(false); } });
   list.addEventListener('click', event => { if (suppressClick) { event.preventDefault(); event.stopPropagation(); } }, true);
   list.addEventListener('dragstart', event => event.preventDefault());
-  render(); return {
-    element, read,
-    setChoices(next) { choices = next; refreshChoices(); render(); },
-    add(id) { selected.add(id); refreshChoices(); change([], true); },
-  };
+  render(); return {element, read, setChoices(next) { choices=next;refreshChoices();render(); }};
 }

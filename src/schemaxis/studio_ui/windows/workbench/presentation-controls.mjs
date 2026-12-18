@@ -3,8 +3,10 @@
 import {h, mount} from '../../lib/dom.mjs';
 import {openDialog} from '../../shell/dialog.mjs';
 import {spatialInput, expressionValue} from '../../editor/spatial-input.mjs';
+import {expressionTools} from '../../editor/expression-editor.mjs';
 import {escapeSegment} from '../../editor/json-pointer.mjs';
 import {pipelineChoices} from './authoring-defaults.mjs';
+import {sortedNames} from './reader-selection.mjs';
 import {subsetChips} from './subset-chips.mjs';
 import {colourControl} from './colour-control.mjs';
 import {quotedName} from '../spatial/volume-model.mjs';
@@ -13,6 +15,9 @@ const button = (label, run, props = {}) => h('button', {type:'button',class:'but
 const field = (label, element) => h('label',{class:'scene-field'},h('span',{},label),element);
 const plain = value => value && typeof value==='object' && !Array.isArray(value) && !expressionValue(value) && !value.$fill;
 const withoutWidget = spec => {const result={...spec};delete result['x-studio-control'];return result;};
+function spatialControl(input, label, expected, ctx) {
+  return ctx?.expressionCatalogue ? expressionTools({input, label, expected, catalogue: ctx.expressionCatalogue}) : input;
+}
 
 export function presentationControl(args) {
   const {spec,initial,label,definitions,ctx,path,render}=args;
@@ -30,7 +35,7 @@ export function presentationControl(args) {
         nodes.map(node=>h('option',{value:node.id},node.id)));
       const assign=value=>{input.element.value=typeof value?.$expr==='string' ? value.$expr : JSON.stringify(value);input.element.dispatchEvent(new Event('input',{bubbles:true}));};
       const error=h('p',{role:'alert',class:'operation-error'});
-      const element=h('div',{class:'scene-frame'},input.element,h('div',{class:'scene-tools'},select,
+      const element=h('div',{class:'scene-frame'},spatialControl(input.element,label,'box',ctx),h('div',{class:'scene-tools'},select,
         button('Use object bounds',()=>{if(select.value)assign({$expr:`extents(${quotedName(select.value)})`});}),
         ctx?.createVolume ? button('New volume…',async()=>{try{const value=await ctx.createVolume();if(value)assign(value);}catch(fault){error.textContent=fault.message;}}):null),
         h('p',{class:'wb-help'},'Use a linked Spatial box or object bounds. The frame follows later changes; it does not crop geometry. For all visible objects, leave this setting out.'),error);
@@ -41,7 +46,8 @@ export function presentationControl(args) {
       const presets=widget.presets ? h('select',{class:'input','aria-label':`${label} preset`,onChange:event=>{
         if(event.target.value)JSON.parse(event.target.value).forEach((v,i)=>{inputs[i].element.value=String(v);});
       }},h('option',{value:''},'Custom size'),widget.presets.map(value=>h('option',{value:JSON.stringify(value)},value.join(' × ')))):null;
-      return {element:h('div',{class:'scene-number-pair'},presets,inputs.map((input,i)=>field(widget.labels[i],input.element))),read:()=>inputs.map((input,i)=>input.element.value.trim() ? input.read() : {$fill:(label+'_'+i).replace(/[^A-Za-z0-9_-]/g,'_'),label:label+' '+widget.labels[i],type:'number',required:true})};
+      return {element:h('div',{class:'scene-number-pair'},presets,inputs.map((input,i)=>field(widget.labels[i],
+        spatialControl(input.element,`${label} ${widget.labels[i]}`,'scalar',ctx)))),read:()=>inputs.map((input,i)=>input.element.value.trim() ? input.read() : {$fill:(label+'_'+i).replace(/[^A-Za-z0-9_-]/g,'_'),label:label+' '+widget.labels[i],type:'number',required:true})};
     }
     case 'sections': return sections(args);
     default:return null;
@@ -59,7 +65,7 @@ function sections({spec,initial,label,ctx,path,render}) {
     nested.element.hidden=!included;
     enabled.addEventListener('change',()=>{nested.element.hidden=!enabled.checked;});
     const heading=nested.element.querySelector(':scope > .operation-field-label');
-    const toggle=required?null:h('div',{class:'scene-enable'},h('label',{},enabled,` ${raw.title||key}`),heading?.querySelector('button'));
+    const toggle=required?null:h('div',{class:'scene-enable'},h('label',{},enabled,` ${raw.title||key}`),...(heading?.querySelectorAll(':scope > button') || []));
     if(toggle && heading)heading.hidden=true;
     controls.set(key,{enabled,nested,element:h('div',{class:'scene-section-field'},toggle,nested.element)});
   }
@@ -211,32 +217,83 @@ function appearance({spec,initial,label,documentValue,ctx,path,render}) {
   }};
 }
 
-function dataField({initial,label,ctx}) {
-  let fields=null, inspected=false, ticket=0;
-  const status=h('p',{class:'wb-help',role:'status'},'Type an array name, or ask the application for fields on this object.');
-  const listId='scene-fields-'+Math.random().toString(36).slice(2);
-  const list=h('datalist',{id:listId});
-  const array=h('input',{class:'input',list:listId,'aria-label':`${label} Array`,value:initial?.[1]||'',placeholder:'p, U, …',onInput:update});
-  const association=h('select',{class:'input','aria-label':`${label} Association`,onChange:update},h('option',{value:'CELLS'},'Cell data'),h('option',{value:'POINTS'},'Point data'));
-  association.value=initial?.[0]||'CELLS';
-  function update(){
-    const names=fields?.[association.value];
-    mount(list,Object.keys(names||{}).filter(name=>names[name].numeric!==false).map(name=>h('option',{value:name})));
-    if(inspected){const info=names?.[array.value];status.textContent=info
-      ? `From this object's inspected data · ${info.components} components${info.range ? ' · range '+info.range.join(' to '):''}`
-      : `From this object's inspected data · ${Object.keys(names||{}).length} arrays${array.value?' · selected name is not in this list; it is retained':''}`;}
+function dataField({spec, initial, label, ctx}) {
+  const widget = spec['x-studio-control'];
+  const locations = widget.associations || ['CELLS', 'POINTS'];
+  if (initial !== undefined && !(Array.isArray(initial) && initial.length === 2
+      && locations.includes(initial[0]) && typeof initial[1] === 'string')) return null;
+  const source = () => widget.input ? ctx?.inputReaders?.get(widget.input)?.() : ctx?.appearanceNode;
+  const locationLabel = widget.input ? 'Mesh location' : 'Association';
+  const nameLabel = widget.input ? 'Variable name' : 'Array';
+  const prompt = widget.input ? 'Enter a name, or get names from the selected input.' : 'Type an array name, or ask the application for fields on this object.';
+  let fields, ticket = 0, sourceKey = JSON.stringify(source());
+  const status = h('p', {class: 'wb-help', role: 'status'}, prompt);
+  const hint = h('p', {class: 'wb-help'});
+  const listId = 'scene-fields-' + Math.random().toString(36).slice(2);
+  const list = h('datalist', {id: listId});
+  const choices = h('div', {class: 'reader-choices', role: 'group', 'aria-label': `Available names for ${label}`});
+  const array = h('input', {class: 'input', list: listId, 'aria-label': `${label} ${nameLabel}`,
+    value: initial?.[1] || '', onInput: updateStatus});
+  const association = h('select', {class: 'input', 'aria-label': `${label} ${locationLabel}`, onChange: update},
+    locations.map(location => h('option', {value: location}, widget.input ? location : {POINTS: 'Point data', CELLS: 'Cell data'}[location])));
+  association.value = initial?.[0] || locations[0];
+
+  function eligible(info) {
+    return info && info.numeric !== false && (!widget.components || info.components === widget.components);
   }
-  const ask=button('Ask the application',async()=>{
-    const current=++ticket;ask.disabled=true;status.textContent='Inspecting this object and its upstream data…';
+  function updateStatus() {
+    for (const choice of choices.children) choice.setAttribute('aria-pressed', String(choice.dataset.name === array.value));
+    if (!fields) return;
+    const info = fields[association.value]?.[array.value];
+    const count = list.options.length;
+    status.textContent = eligible(info)
+      ? `${array.value} · ${info.components} components${info.range ? ' · range ' + info.range.join(' to ') : ''}`
+      : `${count} matching variable${count === 1 ? '' : 's'} at ${association.value}.${array.value ? ' The entered name is absent from those matches.' : ''}`;
+  }
+  function chooseName(event) {
+    array.value = event.currentTarget.dataset.name;
+    array.dispatchEvent(new Event('input', {bubbles: true}));
+    array.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  function update() {
+    const available = fields?.[association.value] || {};
+    const names = sortedNames(Object.keys(available).filter(name => eligible(available[name])));
+    mount(list, names.map(name => h('option', {value: name})));
+    mount(choices, names.map(name => h('button', {type: 'button', class: 'wb-case-name mono',
+      dataset: {name}, onClick: chooseName}, name)));
+    choices.hidden = !names.length;
+    hint.textContent = widget.locationHelp?.[association.value] || '';
+    hint.hidden = !hint.textContent;
+    updateStatus();
+  }
+  const ask = button(widget.input ? 'Get names' : 'Ask the application', async () => {
+    const current = ++ticket;
+    fields = undefined; update(); ctx.onInspected?.(null); ask.disabled = true;
+    status.textContent = 'Inspecting the selected data…';
     try {
-      if(!ctx?.appearanceNode||!ctx.inspectNode)throw Error('Choose a pipeline object first.');
-      const data=await ctx.inspectNode(ctx.appearanceNode,true);
-      if(current!==ticket||!element.isConnected)return;
-      fields=data.observation?.fields||data.fields||{};inspected=true;update();ctx.onInspected?.(data);
-    }catch(fault){if(current===ticket)status.textContent=fault.message;}finally{ask.disabled=false;}
+      const reference = source();
+      if (!reference || !ctx?.inspectNode) throw Error('Choose a pipeline input first.');
+      const data = await ctx.inspectNode(reference, true);
+      if (current !== ticket || !element.isConnected) return;
+      fields = data.observation?.fields || data.fields;
+      if (!fields) throw Error('Field names are unavailable for this input. You can enter a variable name.');
+      update(); ctx.onInspected?.(data);
+    } catch (fault) {
+      if (current === ticket) status.textContent = fault.message;
+    } finally {
+      if (current === ticket) ask.disabled = false;
+    }
   });
-  const element=h('div',{class:'scene-data-field'},field('Association',association),field('Array',array),list,ask,status);
-  return {element,read:()=>{if(!array.value.trim())return {$fill:label.replace(/[^A-Za-z0-9_-]/g,'_'),label,type:'json',required:true};return [association.value,array.value];}};
+  const element = h('div', {class: 'scene-data-field'}, field(locationLabel, association), field(nameLabel, array), list, ask, choices, hint, status);
+  if (widget.input) ctx?.inputListeners?.push(() => {
+    const key = JSON.stringify(source());
+    if (key === sourceKey) return;
+    sourceKey = key; ++ticket; fields = undefined; ask.disabled = false;
+    update(); status.textContent = prompt;
+  });
+  update();
+  return {element, read: () => array.value.trim() ? [association.value, array.value]
+    : {$fill: label.replace(/[^A-Za-z0-9_-]/g, '_'), label, type: 'json', required: true}};
 }
 
 function camera({spec,initial,label,ctx,path,render}) {

@@ -5,6 +5,17 @@ import {
   MAX_ZOOM, MIN_ZOOM, clampPan, containedImageRect, fitTransform, imagePixelAt, pixelAt, spriteFrame,
   steppedZoom, visibleRegion, zoomAt,
 } from '../viewers/image-math.mjs';
+import {imageRegion} from '../viewers/image-parts.mjs';
+
+test('changing a crop keeps the original bitmap and source coordinate system', () => {
+  const original = {source: {}, fileWidth: 200, fileHeight: 80};
+  const crop = imageRegion(original, {x: 20, y: 30, width: 60, height: 40});
+  assert.equal(crop.source, original.source);
+  assert.deepEqual([crop.offsetX, crop.offsetY, crop.width, crop.height], [20, 30, 60, 40]);
+  const reset = imageRegion(crop);
+  assert.deepEqual([reset.offsetX, reset.offsetY, reset.width, reset.height], [0, 0, 200, 80]);
+  assert.throws(() => imageRegion(crop, {x: 20, y: 70, width: 60, height: 40}), /inside the source/);
+});
 
 test('contained images preserve native pixel identity and reject letterbox margins', () => {
   const bounds = {left: 10, top: 20, width: 400, height: 300};

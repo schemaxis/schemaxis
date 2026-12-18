@@ -104,6 +104,10 @@ A string value is an expression in the Schemaxis expression language:
   qualify it, for example `settings.zoom` or `` settings.`wheel-left` ``.
 - Values are scalars, vectors, boxes, booleans and strings, with arithmetic,
   comparisons, `&&`, `||`, `!` and `condition ? a : b`.
+- Addition and subtraction require two scalars or two vectors. Use
+  `speed + offset.magnitude` to add a vector's length to a scalar, and
+  `offset * 2` to scale the vector. Vector components use `.x`, `.y`, `.z`
+  or `.X`, `.Y`, `.Z`.
 - A box is `{"min": [x, y, z], "max": [x, y, z]}` or six numbers
   `[xmin, xmax, ymin, ymax, zmin, zmax]`. Flat boxes are valid.
 - Registered functions are called with named arguments:
@@ -134,8 +138,12 @@ do. In a document of an adaptor that does not, either is `EXTENTS_UNSUPPORTED`.
                {"$expr": "fitCamera(bounds = wake, direction = 'z+', up = 'y+')"}]}]}]}
 ```
 
-- A box has the properties `.min`, `.max`, `.mid`, `.size`, `.span`,
-  `.deltaX`, `.deltaY`, `.deltaZ` and `.valid`.
+- A box has the vectors `.min`, `.max`, `.mid` and `.size`. Use
+  `model.min` as a whole point or `model.size.y` for an axis length.
+  Its scalar properties are `.span` (diagonal length), `.volume`,
+  `.deltaX`, `.deltaY` and `.deltaZ`. Test validity with `.valid`.
+- Use `model.corner(0)` for a corner by number, `model.contains(point)` to
+  test containment, or `model.overlaps(wake)` to test intersection.
 - Boxes are combined and moved with `union`, `intersect`, `subtract`,
   `translate`, `inflate`, `inflateAbs`, `push`, `pushAbs` and `setFace`. The
   plain forms take a fraction of the box's size; the `Abs` forms take a

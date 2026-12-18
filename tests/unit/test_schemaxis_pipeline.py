@@ -1,6 +1,9 @@
 # Copyright (C) 2026 David L F Gaden
 import copy
 import unittest
+from unittest.mock import patch
+
+from schemaxis.adaptors.paraview.job import schedule
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.filters import catalogue
 from schemaxis.pipeline import RuntimeClosure, DefinitionGraph
@@ -51,6 +54,18 @@ def document():
 
 
 class PipelineTests(unittest.TestCase):
+    def test_scene_schedule_selects_each_closure_once_and_preserves_time_indices(self):
+        value = document()
+        value['times'] = [2, 1, 2]
+        master = self.make(value)
+        scenes = [{'selection': {'roots': [node]}} for node in ('slice', 'contour')]
+        selections = [(scene, list(master.select(scene['selection']['roots']).visits())) for scene in scenes]
+        expected = [(scene, visit) for index in range(len(master.times))
+                    for scene, visits in selections for visit in visits if visit['timeIndex'] == index]
+        with patch.object(master, 'select', wraps=master.select) as select:
+            self.assertEqual(list(schedule(master, scenes)), expected)
+            self.assertEqual(select.call_count, len(scenes))
+
     def test_declared_commands_repeat_and_invalidate_downstream_without_rebuild(self):
         value=document();value['nodes'][0]['onVisit']=['Refresh']
         declarations=catalogue()

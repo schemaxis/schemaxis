@@ -131,7 +131,6 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.adaptors.blender.world_resources_native` | [src/schemaxis/adaptors/blender/world_resources_native.py](../../src/schemaxis/adaptors/blender/world_resources_native.py) |
 | `schemaxis.adaptors.calc.__init__` | [src/schemaxis/adaptors/calc/__init__.py](../../src/schemaxis/adaptors/calc/__init__.py) |
 | `schemaxis.adaptors.calc.adaptor` | [src/schemaxis/adaptors/calc/adaptor.py](../../src/schemaxis/adaptors/calc/adaptor.py) |
-| `schemaxis.adaptors.calc.authoring_references` | [src/schemaxis/adaptors/calc/authoring_references.py](../../src/schemaxis/adaptors/calc/authoring_references.py) |
 | `schemaxis.adaptors.calc.capabilities` | [src/schemaxis/adaptors/calc/capabilities.py](../../src/schemaxis/adaptors/calc/capabilities.py) |
 | `schemaxis.adaptors.calc.requirements` | [src/schemaxis/adaptors/calc/requirements.py](../../src/schemaxis/adaptors/calc/requirements.py) |
 | `schemaxis.adaptors.calc.table` | [src/schemaxis/adaptors/calc/table.py](../../src/schemaxis/adaptors/calc/table.py) |
@@ -554,7 +553,9 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.adaptors.paraview.schema_bundle` | [src/schemaxis/adaptors/paraview/schema_bundle.py](../../src/schemaxis/adaptors/paraview/schema_bundle.py) |
 | `schemaxis.adaptors.paraview.selection_query` | [src/schemaxis/adaptors/paraview/selection_query.py](../../src/schemaxis/adaptors/paraview/selection_query.py) |
 | `schemaxis.adaptors.paraview.studio` | [src/schemaxis/adaptors/paraview/studio.py](../../src/schemaxis/adaptors/paraview/studio.py) |
+| `schemaxis.adaptors.paraview.studio_batch` | [src/schemaxis/adaptors/paraview/studio_batch.py](../../src/schemaxis/adaptors/paraview/studio_batch.py) |
 | `schemaxis.adaptors.paraview.studio_native` | [src/schemaxis/adaptors/paraview/studio_native.py](../../src/schemaxis/adaptors/paraview/studio_native.py) |
+| `schemaxis.adaptors.paraview.studio_worker` | [src/schemaxis/adaptors/paraview/studio_worker.py](../../src/schemaxis/adaptors/paraview/studio_worker.py) |
 | `schemaxis.adaptors.paraview.traits` | [src/schemaxis/adaptors/paraview/traits.py](../../src/schemaxis/adaptors/paraview/traits.py) |
 | `schemaxis.adaptors.paraview.writers` | [src/schemaxis/adaptors/paraview/writers.py](../../src/schemaxis/adaptors/paraview/writers.py) |
 | `schemaxis.adaptors.premiere.__init__` | [src/schemaxis/adaptors/premiere/__init__.py](../../src/schemaxis/adaptors/premiere/__init__.py) |
@@ -596,7 +597,6 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.adaptors.registry` | [src/schemaxis/adaptors/registry.py](../../src/schemaxis/adaptors/registry.py) |
 | `schemaxis.adaptors.shotcut.__init__` | [src/schemaxis/adaptors/shotcut/__init__.py](../../src/schemaxis/adaptors/shotcut/__init__.py) |
 | `schemaxis.adaptors.shotcut.adaptor` | [src/schemaxis/adaptors/shotcut/adaptor.py](../../src/schemaxis/adaptors/shotcut/adaptor.py) |
-| `schemaxis.adaptors.shotcut.authoring_references` | [src/schemaxis/adaptors/shotcut/authoring_references.py](../../src/schemaxis/adaptors/shotcut/authoring_references.py) |
 | `schemaxis.adaptors.shotcut.capabilities` | [src/schemaxis/adaptors/shotcut/capabilities.py](../../src/schemaxis/adaptors/shotcut/capabilities.py) |
 | `schemaxis.adaptors.sox.__init__` | [src/schemaxis/adaptors/sox/__init__.py](../../src/schemaxis/adaptors/sox/__init__.py) |
 | `schemaxis.adaptors.sox.adaptor` | [src/schemaxis/adaptors/sox/adaptor.py](../../src/schemaxis/adaptors/sox/adaptor.py) |
@@ -694,6 +694,7 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.core.yaml_documents` | [src/schemaxis/core/yaml_documents.py](../../src/schemaxis/core/yaml_documents.py) |
 | `schemaxis.data_contracts` | [src/schemaxis/data_contracts.py](../../src/schemaxis/data_contracts.py) |
 | `schemaxis.dispatch` | [src/schemaxis/dispatch.py](../../src/schemaxis/dispatch.py) |
+| `schemaxis.document_triage` | [src/schemaxis/document_triage.py](../../src/schemaxis/document_triage.py) |
 | `schemaxis.documentation_links` | [src/schemaxis/documentation_links.py](../../src/schemaxis/documentation_links.py) |
 | `schemaxis.documents` | [src/schemaxis/documents.py](../../src/schemaxis/documents.py) |
 | `schemaxis.errors` | [src/schemaxis/errors.py](../../src/schemaxis/errors.py) |
@@ -715,6 +716,7 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.feedback_report` | [src/schemaxis/feedback_report.py](../../src/schemaxis/feedback_report.py) |
 | `schemaxis.filters` | [src/schemaxis/filters.py](../../src/schemaxis/filters.py) |
 | `schemaxis.functions` | [src/schemaxis/functions.py](../../src/schemaxis/functions.py) |
+| `schemaxis.history_identity` | [src/schemaxis/history_identity.py](../../src/schemaxis/history_identity.py) |
 | `schemaxis.identity_policy` | [src/schemaxis/identity_policy.py](../../src/schemaxis/identity_policy.py) |
 | `schemaxis.identity_rename` | [src/schemaxis/identity_rename.py](../../src/schemaxis/identity_rename.py) |
 | `schemaxis.identity_transition` | [src/schemaxis/identity_transition.py](../../src/schemaxis/identity_transition.py) |
@@ -768,7 +770,9 @@ Generated statically; importing native applications is unnecessary.
 | `schemaxis.studio_cases` | [src/schemaxis/studio_cases.py](../../src/schemaxis/studio_cases.py) |
 | `schemaxis.studio_catalogue` | [src/schemaxis/studio_catalogue.py](../../src/schemaxis/studio_catalogue.py) |
 | `schemaxis.studio_documents` | [src/schemaxis/studio_documents.py](../../src/schemaxis/studio_documents.py) |
+| `schemaxis.studio_execution` | [src/schemaxis/studio_execution.py](../../src/schemaxis/studio_execution.py) |
 | `schemaxis.studio_files` | [src/schemaxis/studio_files.py](../../src/schemaxis/studio_files.py) |
+| `schemaxis.studio_graph` | [src/schemaxis/studio_graph.py](../../src/schemaxis/studio_graph.py) |
 | `schemaxis.studio_guidance` | [src/schemaxis/studio_guidance.py](../../src/schemaxis/studio_guidance.py) |
 | `schemaxis.studio_library` | [src/schemaxis/studio_library.py](../../src/schemaxis/studio_library.py) |
 | `schemaxis.studio_results` | [src/schemaxis/studio_results.py](../../src/schemaxis/studio_results.py) |

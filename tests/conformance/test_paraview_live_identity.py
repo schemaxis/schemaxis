@@ -287,12 +287,11 @@ class ResidentIdentityViews(unittest.TestCase):
         after = steps['after restored partial native relabel']
         self.assertEqual(after['native'][pid]['proxies']['globe']['executions'], 1)
         self.assertEqual((after['factories'], after['inspect']['cells']), (1, 4))
-        # A changed derived setting is rebuilt by ordinary refresh semantics; the reader is never reread.
+        # Refresh applies a mutable setting to the resident derived proxy.
         step = steps['derived settings change in witnessed view']
         settings = step['native'][pid]['proxies']
         self.assertEqual((settings['globe']['globalId'], settings['globe']['executions']), (reader, 1))
-        self.assertNotEqual(settings['hull']['globalId'], shrink)
-        self.assertEqual(settings['hull']['executions'], 1)
+        self.assertEqual((settings['hull']['globalId'], settings['hull']['executions']), (shrink, 2))
         self.assertEqual(step['records'][1]['value'], {'min': [0.0, 0.0, 0.0], 'max': [0.5, 1.0, 1.5]})
         # The original view keeps its unchanged reader after the other view changed a consumer.
         original = steps['original view after derived settings change']

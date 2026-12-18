@@ -18,11 +18,6 @@ starter recipes are not complete operation coverage. This extends the
 - Supply a validated `studio.json` with categories, starters, curated snippets,
   viewer support, descriptions and prerequisites. Test each recipe with filled
   host-plan values and ensure unfilled recipes report every placeholder address.
-  Templates, and snippet `values` at the empty pointer (or an `@cursor` value
-  that resolves to the document), replace the existing input: Studio reviews
-  every such replacement before committing it, whatever the item's label.
-  Root `merge` and ordinary insertions are not reviewed. Prefer narrower targets
-  when a recipe should extend rather than replace user work.
 - The optional `studio.json` `helpGuide` selects an adaptor-owned default Help guide
   when it differs from the primary readiness route guide. Both must resolve locally.
 - Cover every declared operation in the Add catalogue. Graph schemas with node
@@ -61,33 +56,6 @@ metadata where available.
 Literal values are checked before insertion; native/semantic constraints remain
 with the planner. Forms recursively expose objects, arrays, alternatives and enum
 choices; free-form values retain JSON editing and schema Help.
-
-For append entries, the host derives optional closed `collectionLimit` metadata
-`{"path":"/nodes","maxItems":1}` from the **parent array** in the route's literal
-schema. Hooks cannot supply or override this metadata. Literal property paths,
-array indices/target placeholders and local `$defs` references are supported.
-Reference siblings containing only annotations and `maxItems` preserve the tighter
-of referenced and sibling bounds. Structural siblings (for example `properties`,
-`items` or `type`) refuse with `INVALID_STUDIO_CATALOGUE`; they are not merged as
-if one constraint replaced the other. Other composed/unknown schema paths carry
-no projected bound. Finite integral numeric bounds such as `1.0` normalize to
-integers; booleans, fractional/nonfinite values and bounds beyond JavaScript's
-safe integer range refuse. An absent bound is not a claim of unrestricted native
-semantics. The planner remains authoritative.
-
-Add checks a projected bound before opening (or after choosing a nested target),
-against the complete proposed collection and again immediately before insertion.
-A stale form, non-array collection or unavailable parent refuses without editing.
-A missing optional array under an existing object starts empty. A full singleton
-points to its existing item's **Edit settings**; other capacities give neutral
-collection-count recovery. Add never replaces an existing item. Settings edits
-remain available and must leave the resulting collection within its bound. An
-already-overcapacity draft receives a precise refusal to correct the count in
-the input; Settings does not silently remove extra items. These checks
-are independent of the singular item's schema validation and do not qualify
-reference-aware Name changes or native operations. A literal node schema's `title`
-is the automatic operation card's readable title; native identity stays in the
-declaration and operation reference.
 
 For an insertion into an existing object, use placeholders in `at`, for example
 `/scenes/{scene}/images/{image}/cameras/-`. Declare ordered `targets`:
@@ -256,22 +224,10 @@ Keep qualifications and evidence separate from conceptual-help completeness.
 
 An operation guidance record may declare `authoring.naming` independently of
 `authoring.multiMode`. The catalogue validates policy paths against the literal
-node schema and projects them to the common settings dialog. Studio uses
-`authoring.instanceFields` for both suggested Names and compact controls. A node
-field selects an input or option. A scene or nested member field selects a
-setting directly. Guidance attached to a referenced member definition applies
-where the catalogue exposes that member. A member can declare
-`identityField: false` when it has no separate Name.
-
-Multi-mode creates ordinary elements in one undoable transaction. Policies can
-require `multiMode.validatePlan` when references, shared ownership or
-publication paths depend on other elements. In that case Apply uses the same
-host planner as Workbench Validate and shows its fault in Settings.
-ParaView `extractBlock` is the reference for one declared Batch list.
-
-Adaptors whose planners require earlier input nodes can declare
-`studioInputOrder: "preceding"` in their manifest. Compact input pickers then
-offer only preceding nodes when editing a saved row.
+node schema and projects them to the common settings dialog. These are authoring
+policies, never runtime document keys. Multi-mode creates ordinary elements in
+one undoable transaction; it does not change list semantics or add implicit loops.
+The first enabled reference is ParaView `extractBlock`.
 
 Follow [the element multi-mode rubric](design/element-multi-mode.md) for suitability,
 shared and per-row settings, grouping, names, validation and reference stability.

@@ -2,6 +2,7 @@
 """Durable host-only multi-document sessions. Callers serialise session access."""
 import copy
 from collections import ChainMap
+from contextlib import contextmanager
 import hashlib
 import importlib
 import json
@@ -14,11 +15,13 @@ import uuid
 import zipfile
 from xml.etree import ElementTree
 from .errors import fail
+from .studio_execution import BatchScheduler, batch_context
+from .configuration import library_context, native_provider, supports_library_directories, validate_library_directories
 from schemaxis.identity_policy import policy_request
 from .core.faults import SchemaxisError
 from .storage import encoded, load, digest, atomic, AtomicPublicationError
-from . import authoring
-from .core.documents import document_format
+from . import authoring, history_identity
+from .core.documents import document_format, refuse_surrogates
 from .adaptors.registry import ADAPTORS, declarations
 from .adaptors import registry
 
@@ -55,15 +58,20 @@ def adaptor(provider):
 
 
 class AdaptorConsoleSession:
-    def __init__(self, workspace, provider=None, executable=None):
+    def __init__(self, workspace, provider=None, executable=None, *, scheduler=False):
         provider = provider or registry.default_provider(console=True)
         adaptor(provider)
         self.workspace = Path(workspace).absolute()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self._lock = (self.workspace / 'session.lock').open('a+b')
         self._closed = False
+        self._scheduler = BatchScheduler() if scheduler else None
         self._runtimes = {}
         self._pending_clients = []
+        self._history_bytes = {}
+        self._history_expected = None
+        self._provisional = set()
+        self._history_admitted = False
         from .live_data import LiveDataSession
         self.live_data = LiveDataSession(self.workspace / 'live-data')
         try:
@@ -86,7 +94,8 @@ class AdaptorConsoleSession:
                         if attempt['status'] == 'running':
                             attempt.update(status='interrupted', fault={'code': 'INTERRUPTED', 'message': 'owner exited before completing this attempt'})
                             interrupted = True
-                if interrupted: self._commit(recovered)
+                # Newly discovered continuity barriers are installed before any reply exposes membership.
+                if interrupted or self._history_admitted: self._commit(recovered)
             else:
                 self._state = {'documents': {}, 'activeDocument': None, 'nextRevision': 0, 'configurations': {}, 'references': {}}
                 self.new('Schemaxis', provider)
@@ -111,6 +120,7 @@ class AdaptorConsoleSession:
             require(isinstance(state.get('fileBaselines', {}), dict))
             require(type(state.get('nextRevision')) is int)
             require(isinstance(state.get('activeDocument'), str) and state['activeDocument'] in state['documents'])
+            admitted, loose = False, set()
             for identity, record in state['documents'].items():
                 require(str(uuid.UUID(identity)) == identity and isinstance(record, dict))
                 require(type(record.get('revision')) is int and 0 < record['revision'] <= state['nextRevision'])
@@ -119,9 +129,23 @@ class AdaptorConsoleSession:
                 require(isinstance(attempts, list) and all(isinstance(item, dict) and 'status' in item for item in attempts))
                 # Checked up front: invalid JSON drafts never reach provider validation.
                 require(isinstance(record.get('provider'), str) and record['provider'] in CONSOLE_TYPES)
-                for snapshot in [record] + record['undo'] + record['redo']:
-                    require(isinstance(snapshot, dict) and 'document' in snapshot)
-                    if 'identityTransition' in snapshot:
+                snapshots = [record] + record['undo'] + record['redo']
+                require(all(isinstance(snapshot, dict) and 'document' in snapshot for snapshot in snapshots))
+                history = all('vertex' in snapshot and 'batches' in snapshot for snapshot in snapshots)
+                require(history or not any('vertex' in snapshot or 'batches' in snapshot for snapshot in snapshots))
+                if 'historyIdentity' in record:
+                    require(not history and record['historyIdentity'] in (
+                        {'state': 'unavailable', 'reason': 'migrationBudget'},
+                        {'state': 'unavailable', 'reason': 'migrationShape'}))
+                require(history or 'retiredVertices' not in record)
+                if history:
+                    history_identity.preadmit(record, state['nextRevision'])
+                for snapshot in snapshots:
+                    if history:
+                        admitted = history_identity.admit(snapshot) or admitted
+                    elif 'archivedIdentityTransition' in snapshot:
+                        require(False)
+                    elif 'identityTransition' in snapshot:
                         from .identity_transition import stored, verify, current_policy_digest
                         marker = snapshot['identityTransition']
                         require(isinstance(marker, dict) and set(marker) == {'id', 'proof'})
@@ -140,10 +164,16 @@ class AdaptorConsoleSession:
                         require(isinstance(snapshot['source'], str) and snapshot.get('sourceFormat', 'json') in ('json', 'yaml'))
                         document, diagnostics = authoring.analyse(snapshot['source'],
                             lambda value: self._validate(value, record['provider']), snapshot.get('sourceFormat', 'json'))
-                        require(document == snapshot['document'])
+                        exact = history_identity.same(document, snapshot['document'])
+                        require(exact if history else document == snapshot['document'])
+                        if not exact: loose.add(identity)
                         require(bool(diagnostics) == bool(snapshot.get('diagnostics')))
                     else:
                         self._validate(snapshot['document'], record['provider'])
+                if history:
+                    history_identity.validate(record, state['nextRevision'])
+            self._history_admitted = admitted
+            self._history_recover(state, loose)
         except SchemaxisError as error:
             # Structured validation faults in saved state mean recovery failed.
             if error.fault.code == 'RECOVERY_FAILED': raise
@@ -155,6 +185,7 @@ class AdaptorConsoleSession:
         if self._closed: fail('SESSION_CLOSED', 'open a new session')
         path = self.workspace / 'session.json'
         payload = encoded({'version': 1, 'state': state, 'sha256': digest(state)})
+        expected, self._history_expected = self._history_expected, None
         try:
             atomic(path, payload)
         except AtomicPublicationError:
@@ -167,12 +198,171 @@ class AdaptorConsoleSession:
                 # Publication committed even though directory durability is
                 # uncertain. Never allow the next command to reuse its revision.
                 self._state = state
+                self._installed(state, expected)
                 for identity, runtime in self._runtimes.items():
                     record = state['documents'].get(identity)
                     if not record or runtime.get('resident') != (identity, record['revision'], id(runtime.get('client'))):
                         runtime.update(resident=None, geometry=None, geometryDigest=None)
             raise
         self._state = state
+        self._installed(state, expected)
+
+    # Authored history identity ------------------------------------------
+
+    @staticmethod
+    def _history_key(record):
+        vertex = record.get('vertex')
+        return (record['revision'], len(record['undo']), len(record['redo']), vertex['id'] if vertex else None)
+
+    def _installed(self, state, expected=None):
+        """Refresh history byte accounting from an installed state; its identities are now durable."""
+        cache = {}
+        for identity, record in state['documents'].items():
+            key = self._history_key(record)
+            if expected and expected[:2] == (identity, key):
+                cache[identity] = (key, expected[2])
+            elif self._history_bytes.get(identity, (None,))[0] == key:
+                cache[identity] = self._history_bytes[identity]
+            else:
+                cache[identity] = (key, history_identity.record_bytes(record))
+        self._history_bytes = cache
+        self._provisional.clear()
+
+    def _history_recover(self, state, loose):
+        """Check recovered history budgets, then plan and mint provisional identities for legacy records.
+
+        A legacy record whose retained source or identity evidence does not
+        correspond exactly, or whose projected metadata exceeds the remaining
+        budget, keeps its accepted behaviour without identities.
+        """
+        sizes = {identity: history_identity.record_bytes(record) for identity, record in state['documents'].items()}
+        if (any(size > history_identity.DOCUMENT_BYTES for size in sizes.values())
+                or sum(sizes.values()) > history_identity.WORKSPACE_BYTES):
+            fail('HISTORY_METADATA_LIMIT', 'recovered history metadata exceeds its budget')
+        total = sum(sizes.values())
+        for identity, record in state['documents'].items():
+            if 'vertex' in record or 'historyIdentity' in record:
+                continue
+            plan = 'migrationShape' if identity in loose else history_identity.migration_plan(
+                record, min(history_identity.DOCUMENT_BYTES, history_identity.WORKSPACE_BYTES - total),
+                state['nextRevision'])
+            if isinstance(plan, str):
+                record['historyIdentity'] = {'state': 'unavailable', 'reason': plan}
+                continue
+            edges, size = plan
+            history_identity.migrate(record, edges)
+            sizes[identity], total = size, total + size
+            self._provisional.add(identity)
+        self._history_bytes = {identity: (self._history_key(record), sizes[identity])
+                               for identity, record in state['documents'].items()}
+
+    def _history_size(self, identity):
+        record = self._state['documents'][identity]
+        key = self._history_key(record)
+        cached = self._history_bytes.get(identity)
+        if cached is None or cached[0] != key:
+            cached = self._history_bytes[identity] = (key, history_identity.record_bytes(record))
+        return cached[1]
+
+    def _history_budget(self, identity, candidate):
+        if candidate > history_identity.DOCUMENT_BYTES:
+            fail('HISTORY_METADATA_LIMIT', 'authored history metadata of one document is limited to 16 MiB; '
+                 'write the source and open it as a new document to continue with fresh history',
+                 bytes=candidate, limit=history_identity.DOCUMENT_BYTES)
+        total = candidate + sum(self._history_size(other) for other in self._state['documents'] if other != identity)
+        if total > history_identity.WORKSPACE_BYTES:
+            fail('HISTORY_METADATA_LIMIT', 'authored history metadata of one workspace is limited to 32 MiB; '
+                 'close documents or continue in a new workspace', bytes=total, limit=history_identity.WORKSPACE_BYTES)
+
+    def _history_root(self, revision):
+        """Preflight and mint the fresh root history of a new or duplicated record."""
+        root = {'vertex': history_identity.root(revision), 'batches': history_identity.empty()}
+        self._history_budget(None, history_identity.snapshot_bytes(root))
+        return root
+
+    def _history_ack(self, ack):
+        if ack is None: return
+        if not isinstance(ack, str) or not history_identity.ACK.fullmatch(ack):
+            fail('HISTORY_ACK_INVALID', 'acknowledgement tokens are 1..64 characters of A-Z a-z 0-9 . _ : -')
+        held = history_identity.holder(self._record, ack)
+        if held is not None:
+            fail('HISTORY_ACK_REUSED', 'this acknowledgement token already names a publication; nothing was replayed',
+                 document=self.active_document, **held)
+
+    def _history_base(self, base_vertex):
+        if 'vertex' not in self._record:
+            fail('HISTORY_IDENTITY_UNAVAILABLE', 'this document has no stable history identities; '
+                 'write the source and open it as a new document to start one',
+                 reason=self._record.get('historyIdentity', {}).get('reason'))
+        current = self._record['vertex']['id']
+        if base_vertex != current:
+            fail('STALE_HISTORY_VERTEX', 'the authored history vertex changed; refresh before editing',
+                 current=current, base=base_vertex if isinstance(base_vertex, str) else None,
+                 position=history_identity.locate(self._record, base_vertex) if isinstance(base_vertex, str) else 'unknown')
+
+    def _replace(self, values, edge, batches=None, ack=None):
+        """Stage one publication with its history vertex after preflighting all metadata budgets."""
+        identity, record = self.active_document, self._record
+        if 'vertex' not in record:
+            return authoring.replace(self._state, identity, values)
+        self._history_ack(ack)
+        revision = self._state['nextRevision'] + 1
+        vertex = history_identity.child(record['vertex'], edge, revision, fork=bool(record['redo']), ack=ack)
+        if batches is None:
+            batches = history_identity.raw_registry(record['batches'])
+        history_identity.check_vertex(vertex, revision)
+        history_identity.check_registry(batches)
+        if not (edge['kind'] == 'raw' and edge['reason'] in ('source', 'open')):
+            self._history_source(values)
+        current = {'vertex': vertex, 'batches': batches}
+        if 'identityTransition' in values:
+            current['identityTransition'] = values['identityTransition']
+        retired = history_identity.retire(record.get('retiredVertices', []), record['redo'])
+        candidate = (self._history_size(identity) + history_identity.snapshot_bytes(current)
+                     - sum(history_identity.snapshot_bytes(item) for item in record['redo'])
+                     + len(encoded(retired)) - len(encoded(record.get('retiredVertices', []))))
+        self._history_budget(identity, candidate)
+        state = authoring.replace(self._state, identity, {**values, 'vertex': vertex, 'batches': batches})
+        child = state['documents'][identity]
+        if retired: child['retiredVertices'] = retired
+        self._history_expected = (identity, self._history_key(child), candidate)
+        return state
+
+    def _history_source(self, values):
+        """Rendered source must parse to exactly the published document, types included."""
+        if 'source' not in values or values.get('document') is None:
+            return
+        parsed, _ = authoring.analyse(values['source'], lambda value: None,
+                                      values.get('sourceFormat', self._record.get('sourceFormat', 'json')))
+        if not history_identity.same(parsed, values['document']):
+            fail('INVALID_SOURCE', 'the edited values cannot be rendered exactly in the current source format; '
+                 'nothing was published')
+
+    def _history_view(self, identity=None):
+        identity = identity or self.active_document
+        record = self._state['documents'][identity]
+        if 'vertex' not in record:
+            return {'state': 'unavailable', 'reason': record.get('historyIdentity', {}).get('reason', 'legacy')}
+        vertex = record['vertex']
+        crossed = history_identity.availability(record)
+        batches = []
+        for batch_id, batch in record['batches']['active'].items():
+            item = {'id': batch_id, 'operation': batch['scope']['operation'], 'filter': batch['filter'],
+                    'availability': 'available' if crossed[batch_id] is None else 'unavailable',
+                    'members': copy.deepcopy(batch['members'])}
+            if crossed[batch_id] is not None:
+                item.update(reason='authorityChanged', barrier=crossed[batch_id])
+            batches.append(item)
+        result = {'state': 'available', 'vertex': vertex['id'], 'parent': vertex['parent'], 'branch': vertex['branch'],
+                  'group': vertex['group'], 'publishedRevision': vertex['revision'], 'edge': vertex['edge']['kind'],
+                  'provisional': identity in self._provisional, 'batches': batches,
+                  'endedBatches': list(record['batches']['ended'])}
+        if 'ack' in vertex: result['ack'] = vertex['ack']
+        if vertex['edge']['kind'] == 'raw':
+            result['reason'] = vertex['edge']['reason']
+            if record['undo'] and 'vertex' in record['undo'][-1] and record['undo'][-1]['vertex']['id'] == vertex['parent']:
+                result['retiredBatches'] = list(record['undo'][-1]['batches']['active'])
+        return result
 
     @property
     def active_document(self): return self._state['activeDocument']
@@ -320,11 +510,13 @@ class AdaptorConsoleSession:
         provider = provider or (self.provider if self._state['documents'] else registry.default_provider(console=True))
         adaptor(provider)
         if not isinstance(name, str) or not name.strip(): fail('INVALID_DOCUMENT', 'provide a document name')
+        root = self._history_root(self._state['nextRevision'] + 1)
         state = copy.deepcopy(self._state)
         identity = str(uuid.uuid4())
         state['nextRevision'] += 1
         state['documents'][identity] = {'name': name, 'provider': provider, 'document': self._empty(provider),
-            'revision': state['nextRevision'], 'selected': None, 'file': None, 'undo': [], 'redo': [], 'checkpoints': [], 'attempts': []}
+            'revision': state['nextRevision'], 'selected': None, 'file': None, 'undo': [], 'redo': [], 'checkpoints': [], 'attempts': [],
+            **root}
         state['activeDocument'] = identity
         self._commit(state)
         self._runtime.pop('pendingIdentity', None)
@@ -344,7 +536,14 @@ class AdaptorConsoleSession:
             if record['provider'] == provider: return self.activate(identity)
         return self.new(provider.title(), provider)
 
-    def configure(self, provider, executable):
+    @contextmanager
+    def native_libraries(self):
+        """Use this workspace's library directories while launching native children."""
+        with library_context(self._state['configurations']), batch_context(self._scheduler):
+            yield
+
+    def configure(self, provider, executable, *, library_directories=None):
+        """Save the native location and optional loader search paths together."""
         adaptor(provider)
         if CONSOLE_TYPES[provider].get('hostOnly'): fail('UNSUPPORTED_COMMAND', 'configure the workflow stage providers individually')
         path = Path(executable)
@@ -354,7 +553,18 @@ class AdaptorConsoleSession:
         # Keep executable symlinks, notably a virtual environment's Python.
         # Installation roots can still use their canonical directory identity.
         location = path.resolve() if CONSOLE_TYPES[provider].get('locationKind') == 'roots' else path
-        state['configurations'][provider] = {'provider': provider, 'executable': str(location), 'mode': 'isolated-preview'}
+        previous = state['configurations'].get(provider, {})
+        if library_directories is not None:
+            if not supports_library_directories(CONSOLE_TYPES[provider]):
+                fail('INVALID_CONFIGURATION', 'this application does not support extra library directories on this host',
+                     'libraryDirectories')
+            library_directories = validate_library_directories(library_directories)
+        elif previous.get('executable') == str(location):
+            library_directories = previous.get('libraryDirectories')
+        configuration = {'provider': provider, 'executable': str(location), 'mode': 'isolated-preview'}
+        if library_directories:
+            configuration['libraryDirectories'] = library_directories
+        state['configurations'][provider] = configuration
         self._commit(state)
         return copy.deepcopy(state['configurations'][provider])
 
@@ -372,7 +582,8 @@ class AdaptorConsoleSession:
         except ModuleNotFoundError as error:
             if error.name != module_name: raise
             fail('UNSUPPORTED_LIVE', 'this provider has no resident client')
-        client = module.LiveSession(executable, self.workspace / ('live-' + str(uuid.uuid4())))
+        with self.native_libraries(), native_provider(self.provider):
+            client = module.LiveSession(executable, self.workspace / ('live-' + str(uuid.uuid4())))
         try:
             self.live = client
         except BaseException:
@@ -416,15 +627,120 @@ class AdaptorConsoleSession:
                     self._runtime['pendingIdentity'] = pending
                 self._invalidate()
 
-    def _edit(self, document, selected=None, **metadata):
+    def _edit(self, document, selected=None, *, edge=None, ops=None, **metadata):
         self._validate(document)
         source = authoring.render(self._record, document)
         if len(source.encode('utf-8')) > authoring.LIMIT:
             fail('INVALID_DOCUMENT', 'edited document exceeds one MiB')
-        state = authoring.replace(self._state, self.active_document,
-            dict(document=document, selected=selected, source=source, diagnostics=[], **metadata))
+        batches = None
+        if ops is not None:
+            edge, batches = self._legacy(document, ops)
+        state = self._replace(dict(document=document, selected=selected, source=source, diagnostics=[], **metadata),
+                              edge or {'kind': 'raw', 'reason': 'other'}, batches)
         self._commit_ordinary(state)
         return self.status()
+
+    def _legacy(self, actual, ops):
+        """Typed provenance iff a Console command result equals its closed typed projection.
+
+        Adaptor hooks may change only unprotected primary-document fields;
+        anything else is published as an explicit raw hook edge.
+        """
+        record = self._record
+        parent = record['document']
+        raw = {'kind': 'raw', 'reason': 'hook'}
+        if 'vertex' not in record or self._assembly(parent) or not history_identity.primary(parent):
+            return {'kind': 'raw', 'reason': 'document'}, None
+        available = {key for key, crossed in history_identity.availability(record).items() if crossed is None}
+        expected, steps, _ = history_identity.apply_ops(parent, None, ops, record['batches'], available, allow_empty=True)
+        side = history_identity.side_keys(expected, actual)
+        if side is None:
+            return raw, None
+        edge = {'kind': 'typed', 'scope': {'operation': None}, 'steps': steps, 'side': side}
+        return edge, history_identity.typed_effect(parent, actual, edge, record['batches'])
+
+    def edit_typed(self, ops, document_id, expected_revision, base_vertex, *, operation=None, ack=None):
+        """Publish closed typed node edits recomputed from the exact base vertex."""
+        self._check_revision(document_id, expected_revision)
+        self._history_base(base_vertex)
+        self._history_ack(ack)
+        parent = self.document
+        record = self._record
+        available = {key for key, crossed in history_identity.availability(record).items() if crossed is None}
+        document, steps, minted = history_identity.apply_ops(parent, operation, ops, record['batches'], available)
+        edge = {'kind': 'typed', 'scope': {'operation': operation}, 'steps': steps, 'side': []}
+        batches = history_identity.typed_effect(parent, document, edge, record['batches'])
+        self._validate(document)
+        source = authoring.render(record, document)
+        if len(source.encode('utf-8')) > authoring.LIMIT:
+            fail('INVALID_DOCUMENT', 'edited document exceeds one MiB')
+        analysed, diagnostics = authoring.analyse(source, self._validate, record.get('sourceFormat', 'json'))
+        if not history_identity.same(analysed, document) or diagnostics:
+            fail('INVALID_SOURCE', 'the typed result cannot be rendered in the current source format')
+        selected = self.selected
+        if operation is None and selected is not None and selected not in [node.get('id') for node in document['nodes']]:
+            selected = None
+        state = self._replace(dict(document=document, selected=selected, source=source, diagnostics=[]),
+                              edge, batches, ack)
+        self._commit_ordinary(state)
+        return {**self.status(), 'minted': minted}
+
+    def create_batch(self, nodes, document_id, expected_revision, base_vertex, *, operation=None,
+                     starting_value=None, ack=None):
+        """Explicitly group existing nodes of one scope; a metadata-only publication."""
+        self._check_revision(document_id, expected_revision)
+        self._history_base(base_vertex)
+        self._history_ack(ack)
+        refuse_surrogates(starting_value)
+        identity, batches = history_identity.new_batch(self.document, operation, nodes, starting_value,
+                                                      self._record['batches'])
+        state = self._replace({}, {'kind': 'metadata', 'createBatch': identity}, batches, ack)
+        self._commit_metadata(state)
+        return {**self.status(), 'batch': identity,
+                'members': copy.deepcopy(self._record['batches']['active'][identity]['members'])}
+
+    def history_ack(self, document_id, ack):
+        """Read-only map from a correlation token to its retained publication; never replays."""
+        if not isinstance(document_id, str) or document_id not in self._state['documents']:
+            fail('UNKNOWN_DOCUMENT', 'document is not in this workspace')
+        if not isinstance(ack, str) or not history_identity.ACK.fullmatch(ack):
+            fail('HISTORY_ACK_INVALID', 'acknowledgement tokens are 1..64 characters of A-Z a-z 0-9 . _ : -')
+        record = self._state['documents'][document_id]
+        held = history_identity.holder(record, ack) or {
+            'state': 'unknown', 'message': 'not retained; bounded history detail never proves a token was unused'}
+        result = {'document': document_id, 'ack': ack, 'currentRevision': record['revision'], **held}
+        if held['state'] == 'retained':
+            result['provisional'] = document_id in self._provisional
+        return result
+
+    def _commit_metadata(self, state):
+        """Install a publication that keeps exact authored content and native ownership.
+
+        Resident geometry and a pending identity are carried independently, only
+        for the same client at the old revision, and only if this state installs.
+        """
+        identity, runtime = self.active_document, self._runtime
+        before, after = self._record, state['documents'][identity]
+        for key in ('document', 'source', 'sourceFormat', 'diagnostics'):
+            if not history_identity.same(before.get(key), after.get(key)):
+                fail('HISTORY_EDGE_REPLAY', 'metadata publications keep the exact authored source')
+        client, old, new = runtime.get('client'), before['revision'], after['revision']
+        geometry, pending = runtime.get('geometry'), runtime.get('pendingIdentity')
+        resident = None
+        if (client is not None and runtime.get('resident') == (identity, old, id(client))
+                and isinstance(geometry, dict) and geometry.get('revision') == old):
+            resident = (copy.deepcopy(geometry), runtime.get('geometryDigest'))
+        carried = (client is not None and pending is not None and pending.get('document') == identity
+                   and pending.get('revision') == old and pending.get('client') == id(client))
+        try:
+            self._commit(state)
+        finally:
+            if self._state is state and runtime.get('client') is client:
+                if resident is not None:
+                    runtime.update(resident=(identity, new, id(client)), geometry={**resident[0], 'revision': new},
+                                   geometryDigest=resident[1])
+                if carried and runtime.get('pendingIdentity') is pending:
+                    pending['revision'] = new
 
     @policy_request
     def prepare_rename(self, identity_pointer, new_name, document_id, expected_revision, *, operation=None):
@@ -446,9 +762,14 @@ class AdaptorConsoleSession:
         selected = (evidence['binding']['new'] if not evidence['binding']['scope']
                     and self.selected == evidence['binding']['old'] else self.selected)
         marker = {'id': str(uuid.uuid4()), 'proof': evidence}
-        state = authoring.replace(self._state, self.active_document,
+        bound = evidence['binding']
+        batches = (history_identity.rename_registry(self._record['batches'], bound['operation'], bound['old'], bound['new'])
+                   if 'vertex' in self._record else None)
+        state = self._replace(
             {'document': evidence['after'], 'source': candidate['source'], 'diagnostics': candidate['diagnostics'],
-             'selected': selected, 'identityTransition': marker})
+             'selected': selected, 'identityTransition': marker},
+            {'kind': 'identity', 'marker': marker['id'], 'scope': {'operation': bound['operation']}, 'barrier': False},
+            batches)
         self._publish_identity(state, marker, reverse=False)
         return self.status()
 
@@ -604,7 +925,7 @@ class AdaptorConsoleSession:
                 'valid': not bool(self._record.get('diagnostics')),
                 'diagnostics': copy.deepcopy(self._record.get('diagnostics', [])),
                 'undoCount': len(self._record['undo']), 'redoCount': len(self._record['redo']),
-                'file': self._record['file']}
+                'file': self._record['file'], 'history': self._history_view()}
 
     def locate_source(self, document_id, expected_revision, pointer=None, offset=None):
         self._check_revision(document_id, expected_revision)
@@ -617,34 +938,52 @@ class AdaptorConsoleSession:
         self._check_revision(document_id, expected_revision)
         format = document_format(format=format or self._record.get("sourceFormat", "json"))
         document, diagnostics = authoring.analyse(source, self._validate, format)
-        state = authoring.replace(self._state, self.active_document,
-            {'source': source, 'sourceFormat': format, 'document': document, 'diagnostics': diagnostics, 'selected': None})
+        state = self._replace({'source': source, 'sourceFormat': format, 'document': document, 'diagnostics': diagnostics,
+                               'selected': None}, {'kind': 'raw', 'reason': 'source'})
         self._commit_ordinary(state)
         return self.draft()
 
     def patch(self, edits, document_id, expected_revision):
         self._check_revision(document_id, expected_revision)
-        self._edit(authoring.patch(self.document, edits), self.selected)
+        self._edit(authoring.patch(self.document, edits), self.selected, edge={'kind': 'raw', 'reason': 'patch'})
         return self.draft()
 
-    def open(self, filename):
+    def open(self, filename, *, classified_source=None):
         path = Path(filename).absolute()
-        try: payload = path.read_bytes()
-        except OSError as error: fail('RESOURCE_NOT_FOUND', str(error), str(path))
-        if len(payload) > authoring.LIMIT: fail('INVALID_SOURCE', 'source exceeds one MiB')
-        try: source = payload.decode('utf-8')
-        except UnicodeDecodeError: fail('INVALID_SOURCE', 'source must be UTF-8')
+        if classified_source is None:
+            try:
+                with path.open('rb') as stream:
+                    payload = stream.read(authoring.LIMIT + 1)
+            except OSError as error:
+                fail('RESOURCE_NOT_FOUND', str(error), str(path))
+            if len(payload) > authoring.LIMIT:
+                fail('INVALID_SOURCE', 'source exceeds one MiB')
+            try:
+                source = payload.decode('utf-8')
+            except UnicodeDecodeError:
+                fail('INVALID_SOURCE', 'source must be UTF-8')
+        else:
+            source = classified_source
+            payload = source.encode('utf-8')
         format = document_format(path)
         document, diagnostics = authoring.analyse(source, self._validate, format)
-        state = authoring.replace(self._state, self.active_document,
-            {'source': source, 'sourceFormat': format, 'document': document, 'diagnostics': diagnostics,
-             'selected': None, 'name': path.stem, 'file': str(path)})
+        state = self._replace({'source': source, 'sourceFormat': format, 'document': document, 'diagnostics': diagnostics,
+                               'selected': None, 'name': path.stem, 'file': str(path)}, {'kind': 'raw', 'reason': 'open'})
         state.setdefault('fileBaselines', {})[str(path)] = hashlib.sha256(payload).hexdigest()
         self._commit_ordinary(state)
         return self.status()
 
+    def _supported_source(self):
+        """Refuse saving source whose parsed text holds surrogate code points; the draft itself is kept."""
+        found = authoring.unsupported(authoring.text(self._record), self._record.get('sourceFormat', 'json'))
+        if found is not None:
+            fail('UNSUPPORTED_TEXT', found['message'] + ' The draft is kept; correct it, then save again.',
+                 found['location'], document=self.active_document, revision=self._record['revision'],
+                 pointer=found['pointer'], **{key: found[key] for key in ('line', 'column') if key in found})
+
     def write_source(self, document_id, expected_revision, filename=None, overwrite=False):
         self._check_revision(document_id, expected_revision)
+        self._supported_source()
         filename = filename or self._record['file']
         if not filename: fail('NO_SOURCE_FILE', 'choose a source file destination')
         path = Path(filename).absolute()
@@ -683,6 +1022,13 @@ class AdaptorConsoleSession:
     def _travel(self, source, target):
         state = authoring.travel(self._state, self.active_document, source)
         destination = state['documents'][self.active_document]
+        if 'vertex' in self._record:
+            traversed = (self._record if source == 'undo' else destination)['vertex']['edge']['kind']
+            self._history_expected = (self.active_document, self._history_key(destination),
+                                      self._history_size(self.active_document))
+            if traversed == 'metadata':
+                self._commit_metadata(state)
+                return self.status()
         marker = self._record.get('identityTransition') if source == 'undo' else destination.get('identityTransition')
         if marker:
             from .identity_transition import verify
@@ -712,10 +1058,11 @@ class AdaptorConsoleSession:
             fail('INVALID_DOCUMENT', 'node id and filter must be strings')
         document = self.document
         document['nodes'].append({'id': identity, 'filter': operation, 'options': {} if options is None else options, 'inputs': {} if inputs is None else inputs})
+        node = copy.deepcopy(document['nodes'][-1])
         hook = self._hook('add')
         if hook: hook(document, identity, operation, self._renderable(operation))
         elif CONSOLE_TYPES[self.provider].get('consoleOutput'): document['output'] = identity
-        self._edit(document, identity)
+        self._edit(document, identity, ops=[{'op': 'addNode', 'node': node}])
         return {'created': identity, 'filter': operation, 'revision': self._record['revision']}
 
     def _renderable(self, operation):
@@ -729,28 +1076,31 @@ class AdaptorConsoleSession:
         hook = self._hook('show')
         if hook is None: fail('UNSUPPORTED_COMMAND', 'adaptor does not support choosing visible output')
         hook(document, identity, self._renderable(node['filter']))
-        return self._edit(document, identity)
+        return self._edit(document, identity, edge={'kind': 'raw', 'reason': 'hook'})
 
     def set(self, identity, option, value):
         document = self.document
         if identity == 'document':
             if option in ('version', 'nodes'): fail('INVALID_COMMAND', 'use node commands or open for structural changes')
             document[option] = value
+            ops = []
         else:
             self._graph_required()
             self._node(identity, document).setdefault('options', {})[option] = value
-        return self._edit(document, self.selected)
+            ops = [{'op': 'setOption', 'node': {'id': identity}, 'key': option, 'value': value}]
+        return self._edit(document, self.selected, ops=ops)
 
     def remove(self, identity):
         self._graph_required()
         document = self.document
         self._node(identity, document)
         document['nodes'] = [n for n in document['nodes'] if n['id'] != identity]
+        ops = [{'op': 'removeNode', 'node': {'id': identity}}]
         if not document['nodes']:
-            return self._edit(self._empty(self.provider))
+            return self._edit(self._empty(self.provider), ops=ops)
         if CONSOLE_TYPES[self.provider].get('consoleOutput') and document['output'] == identity:
             document['output'] = document['nodes'][-1]['id'] if document['nodes'] else None
-        return self._edit(document, None if self.selected == identity else self.selected)
+        return self._edit(document, None if self.selected == identity else self.selected, ops=ops)
 
     def select(self, identity):
         self._node(identity)
@@ -779,7 +1129,8 @@ class AdaptorConsoleSession:
 
     def _run(self, document, target):
         location = [self.executable] if CONSOLE_TYPES[self.provider].get('locationKind') == 'roots' else self.executable
-        return registry.run(document, target, locations={self.provider: location})
+        with self.native_libraries():
+            return registry.run(document, target, locations={self.provider: location})
 
     def _live_call(self, command, **kwargs):
         try:
@@ -796,19 +1147,21 @@ class AdaptorConsoleSession:
                 self._native_fault = {'code': code, 'message': str(error), 'document': owner[0], 'provider': owner[1]}
             raise
 
-    def preview(self, directory=None):
+    def preview(self, directory=None, *, batch=False):
+        if batch and not self.executable:
+            fail('NATIVE_UNAVAILABLE', 'Configure this application before running the input')
         if CONSOLE_TYPES[self.provider].get('hostOnly'): fail('UNSUPPORTED_COMMAND', 'use plan_draft and execute through the shared service, or CLI plan/run')
         self._validate(self.document, draft=False)
         if not self.nodes and not self._assembly(): fail('INVALID_DOCUMENT', 'add a feature before previewing')
-        if self.live is not None and self._assembly(): fail('UNSUPPORTED_LIVE', 'unload live client and use configured batch assembly execution')
-        if self.live is not None and self._live_owner != (self.active_document, self.provider):
+        if not batch and self.live is not None and self._assembly(): fail('UNSUPPORTED_LIVE', 'unload live client and use configured batch assembly execution')
+        if not batch and self.live is not None and self._live_owner != (self.active_document, self.provider):
             fail('LIVE_DOCUMENT_MISMATCH', 'live client belongs to another document; unload or start a new live client')
         attempt = {'id': str(uuid.uuid4()), 'revision': self._record['revision'], 'status': 'running'}
         state = copy.deepcopy(self._state)
         state['documents'][self.active_document].setdefault('attempts', []).append(attempt)
         self._commit(state)
         try:
-            result = self._preview(directory)
+            result = self._preview(directory, batch=batch)
         except Exception as error:
             self._invalidate()
             state = copy.deepcopy(self._state)
@@ -821,7 +1174,7 @@ class AdaptorConsoleSession:
         self._commit(state)
         return result
 
-    def _preview(self, directory=None):
+    def _preview(self, directory=None, *, batch=False):
         document = self.document
         if not document.get('nodes') and not self._assembly(document): fail('INVALID_DOCUMENT', 'add a feature before previewing')
         planned = self._validate(document, draft=False)
@@ -830,7 +1183,7 @@ class AdaptorConsoleSession:
         if target.exists() or target.is_symlink(): fail('OUTPUT_EXISTS', 'choose a fresh checkpoint directory')
         self._invalidate()
         native, artifacts, geometry, native_save = False, [], None, None
-        if self.live is not None:
+        if self.live is not None and not batch:
             target.mkdir(parents=True)
             applied = self._align_identity() or self._live_call('apply', document=document)
             geometry = self._live_call('geometry')
@@ -877,13 +1230,17 @@ class AdaptorConsoleSession:
             if not artifacts: fail('VERIFICATION_FAILED', 'verified execution supplied no artifact digests')
             native = True
         else: target.mkdir(parents=True)
-        atomic(target / 'authored.json', encoded(document))
+        authored = target / 'authored.json'
+        if not authored.exists():
+            atomic(authored, encoded(document), True)
         from .schema_snapshots import capture_run
         capture_run(target, document)
         if not native: atomic(target / 'plan.json', encoded(planned[-1] if isinstance(planned, tuple) else planned))
         checkpoint = {'id': identity, 'directory': str(target), 'document': self.active_document,
             'revision': self._record['revision'], 'documentDigest': digest(document), 'provider': self.provider, 'native': native, 'artifacts': artifacts}
         checkpoint['verificationScope'] = (native_save or {}).get('verificationScope', 'adaptorVerified' if native else 'planningOnly')
+        if (target/'scheduler/run.json').is_file():
+            checkpoint['schedulerSha256'] = hashlib.sha256((target/'scheduler/run.json').read_bytes()).hexdigest()
         if native_save is not None: checkpoint['nativeSave'] = native_save
         for artifact in artifacts: self._artifact(artifact, target)
         atomic(target / 'console-receipt.json', encoded(checkpoint), True)
@@ -897,7 +1254,7 @@ class AdaptorConsoleSession:
             self._geometry = {**geometry, 'nativeRevision': geometry.get('revision'), 'revision': self._record['revision'], 'document': self.active_document}
             self._runtime['geometryDigest'] = digest(geometry)
         outcome = {'status': 'succeeded' if native else 'planned', 'preview': str(target), 'native': native, 'checkpoint': identity, 'artifacts': artifacts, 'revision': self._record['revision']}
-        if native and self.live is None:
+        if native and (batch or self.live is None):
             from .spatial_results import job_records
             outcome['spatial'] = job_records(document, target)
         return outcome
@@ -928,10 +1285,16 @@ class AdaptorConsoleSession:
             fail('VERIFICATION_FAILED', 'checkpoint receipt digest differs')
         receipt = load(path.read_text())
         if receipt != {k: v for k, v in checkpoint.items() if k != 'receiptDigest'}: fail('VERIFICATION_FAILED', 'checkpoint provenance differs')
+        if 'schedulerSha256' in checkpoint:
+            record = path.parent/'scheduler/run.json'
+            if (record.parent.is_symlink() or record.is_symlink() or not record.is_file()
+                    or hashlib.sha256(record.read_bytes()).hexdigest() != checkpoint['schedulerSha256']):
+                fail('VERIFICATION_FAILED', 'checkpoint scheduler record differs')
         for artifact in checkpoint['artifacts']: self._artifact(artifact, checkpoint['directory'])
         return checkpoint
 
     def save(self, filename):
+        self._supported_source()
         destination = Path(filename).absolute()
         provenance = None
         if destination.suffix.lower() in ('.json', '.schemaxis'):
@@ -1005,7 +1368,9 @@ class AdaptorConsoleSession:
         return self.status()
 
     def status(self):
-        records = {identity: {k: copy.deepcopy(v) for k, v in record.items() if k not in ('undo', 'redo', 'source', 'identityTransition')} for identity, record in self._state['documents'].items()}
+        hidden = ('undo', 'redo', 'source', 'identityTransition', 'archivedIdentityTransition', 'vertex', 'batches',
+                  'retiredVertices', 'historyIdentity')
+        records = {identity: {k: copy.deepcopy(v) for k, v in record.items() if k not in hidden} for identity, record in self._state['documents'].items()}
         connections = [{**copy.deepcopy(config), 'status': 'configured'} for config in self._state['configurations'].values()]
         for identity, record in records.items():
             runtime = self._runtimes.get(identity, {})
@@ -1028,7 +1393,7 @@ class AdaptorConsoleSession:
             'documentVersion': current.get('version'), 'components': len(current.get('components', [])) if isinstance(current.get('components'), list) else 0,
             'draftValid': not bool(self._record.get('diagnostics')), 'diagnostics': copy.deepcopy(self._record.get('diagnostics', [])),
             'artifacts': self.artifacts(),
-            'lastPreview': self.last_preview, 'nativeEdits': 'not synchronized'}
+            'lastPreview': self.last_preview, 'nativeEdits': 'not synchronized', 'history': self._history_view()}
 
     def list_features(self):
         authored = self.document
@@ -1075,11 +1440,13 @@ class AdaptorConsoleSession:
                 for key, value in self._state['configurations'].items()}
             if args and (args[0] == 'refresh' or args[0] == 'load' and len(args) > 1):
                 method = self.live_data.refresh if args[0] == 'refresh' else self.live_data.load
-                return method({**request, **({'nodes': args[1:]} if len(args) > 1 else {})}, locations=locations)
+                with self.native_libraries():
+                    return method({**request, **({'nodes': args[1:]} if len(args) > 1 else {})}, locations=locations)
             if args and args[0] == 'eval' and (len(args) == 2 or len(args) == 3 and args[2] == '--cached'):
                 request['expression'] = args[1]
                 if len(args) == 3: return self.live_data.evaluate(request)
-                return self.live_data.refresh(request, locations=locations, missing_only=True)
+                with self.native_libraries():
+                    return self.live_data.refresh(request, locations=locations, missing_only=True)
             fail('INVALID_COMMAND', 'Use data list/status/load NODE.../refresh [NODE...]/eval EXPRESSION/unload; optional --operation ID')
         zero = {'draft': self.draft, 'status': self.status, 'list': self.list_features, 'ls': self.list_features, 'undo': self.undo,
             'redo': self.redo, 'unload': self.unload, 'disconnect': self.disconnect, 'geometry': self.geometry,
@@ -1109,7 +1476,7 @@ class AdaptorConsoleSession:
         if not self._closed:
             first_error = None
             try:
-                clients = [self.live_data] + [runtime.get('client') for runtime in self._runtimes.values()] + self._pending_clients
+                clients = [self.live_data, self._scheduler] + [runtime.get('client') for runtime in self._runtimes.values()] + self._pending_clients
                 for client in clients:
                     if client is not None:
                         try: client.close()

@@ -88,6 +88,24 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         Worker.calls = []
 
+    def test_incompatible_module_is_rejected_before_dispatch(self):
+        with patch('schemaxis.__main__.project_version', return_value='0.0.0'):
+            with self.assertRaises(SchemaxisError) as caught:
+                with runtime(self.producer, manager=self.manager):
+                    self.fail('unexpected module admission')
+        self.assertEqual(caught.exception.fault.code, 'MODULE_VERSION_MISMATCH')
+        self.assertEqual(Worker.calls, [])
+
+    def test_case_uses_configured_locations_unless_an_admin_selected_modules(self):
+        locations = {'sympy': '/configured', 'numpy': '/other'}
+        with runtime(self.document, manager=self.manager, configured=locations) as native:
+            self.assertIsNone(native)
+        with runtime(self.document, manager=self.manager, configured={'numpy': '/other'}) as partial:
+            self.assertIsNotNone(partial)
+        self.manager.configure(backend='container', allow_downloads=False)
+        with runtime(self.document, manager=self.manager, configured=locations) as managed:
+            self.assertIsNotNone(managed)
+
     def test_cross_module_value_handoff_and_retained_input_verification(self):
         output = self.root/'output'
         with runtime(self.document, manager=self.manager):

@@ -3,8 +3,8 @@
 import {h} from '../lib/dom.mjs';
 import {openDialog} from '../shell/dialog.mjs';
 
-export function downloadText(filename, text) {
-  const url = URL.createObjectURL(new Blob([text], {type: /\.ya?ml$/i.test(filename) ? 'application/yaml' : 'application/json'}));
+export function downloadText(filename, text, type = /\.ya?ml$/i.test(filename) ? 'application/yaml' : 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], {type}));
   h('a', {href: url, download: filename}).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

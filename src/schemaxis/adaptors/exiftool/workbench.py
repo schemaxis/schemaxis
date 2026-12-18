@@ -28,7 +28,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import Fault, SchemaxisError
 from schemaxis.dispatch import cancellation_requested, execution_deadline, remaining_timeout
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 OPERATIONS = legacy.WORKBENCH_OPERATIONS
 VERSION = legacy.VERSION
@@ -508,7 +510,7 @@ def fsize_of(names):
     return 2 * listing.MAX_STDOUT if bound_of(names) == mediaset.ITEM_BYTES else 2 * bound_of(names)
 
 
-def launcher(stage, command, names):
+def launcher(stage, command, names, *, library_aware=False):
     environment = {'LANG': 'C', 'LC_ALL': 'C', **({'LD_TRACE_LOADED_OBJECTS': '1'} if stage == 'libraries' else {})}
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'
             + 'command=%r\nnames=%r\nenvironment=%r\nbindings={"files":{}}\n' % (command, stage_names(stage, names), environment)
@@ -519,13 +521,14 @@ def launcher(stage, command, names):
             + '        h=hashlib.sha256();count=0\n        for block in iter(lambda:stream.read(1<<20),b""):\n            count+=len(block);h.update(block)\n'
             + '        if count!=info.st_size: raise ValueError("native input changed while read")\n    bindings["files"][name]=h.hexdigest()\n'
             + 'Path(%r).write_text(json.dumps(bindings,sort_keys=True))\n' % (stage + '-inputs.json')
-            + 'os.execve(command[0],command,dict(environment))\n')
+            + 'os.execve(command[0],command,' + isolated_environment_source('dict(environment)', library_aware=library_aware)
+            + ')\n')
 
 
 def run_stage(directory, stage, command, names, timeout):
     path = directory / (stage + '-launcher.py')
-    path.write_text(launcher(stage, command, names))
-    return execute([sys.executable, str(path)], directory, stage, timeout, {'LANG': 'C.UTF-8'})
+    write_isolated_launcher(path, launcher, stage, command, names)
+    return execute([sys.executable, str(path)], directory, stage, timeout, {'LANG': 'C.UTF-8'}, isolated=True)
 
 
 def retained_names(captured, native_files):
@@ -732,7 +735,7 @@ def verify(directory, require_result=True, *, executable=None):
                 interpreter = submission.get('interpreter', {}).get('executable') if isinstance(submission, dict) and isinstance(submission.get('interpreter'), dict) else None
                 if not isinstance(interpreter, str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand') != [interpreter, str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0:
                     fail('VERIFICATION_FAILED', 'native command/completion differs', stage)
-                if legacy.bounded(path).decode() != launcher(stage, command, names):
+                if not matches_isolated_launcher(legacy.bounded(path).decode(), launcher, stage, command, names):
                     fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
                 expected = {'files': {n: file_digest(directory, n, evidence_limit(n)) for n in stage_names(stage, names)}}
                 if not legacy.same_json(read_json(directory, stage + '-inputs.json'), expected):

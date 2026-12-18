@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
-import os
 from pathlib import Path
 import re
 import shutil
@@ -31,6 +30,7 @@ from typing import Any, Mapping, Sequence
 
 from .contracts import JsonValue
 from .faults import SchemaxisError, Fault
+from ..configuration import native_environment
 
 
 INTERPRETER_NOT_FOUND = "INTERPRETER_NOT_FOUND"
@@ -65,6 +65,15 @@ def _tail(text: str | bytes) -> str:
     return f"...[{len(text) - _EXCERPT} characters omitted]...\n" + text[-_EXCERPT:]
 
 
+def _probe_failure_summary(output: str, executable: str) -> str:
+    """Keep the initial diagnostic and final message without separator lines."""
+    lines = [line.strip().removeprefix(f"{executable}: ") for line in output.splitlines()
+             if line.strip().strip('-*= ')]
+    if len(lines) <= 4:
+        return ' '.join(lines)[:600]
+    return f"{' '.join(lines[:4])[:430]} … {lines[-1][:160]}"
+
+
 @dataclass(frozen=True, slots=True)
 class Interpreter:
     """An external Python interpreter Schemaxis may submit replay source to."""
@@ -85,7 +94,7 @@ class Interpreter:
         try:
             completed = subprocess.run(
                 [self.executable, "--version"], capture_output=True, text=True,
-                timeout=timeout, check=False,
+                timeout=timeout, check=False, env=native_environment(self.kind),
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise _fault(
@@ -95,10 +104,20 @@ class Interpreter:
         reported = f"{completed.stdout}\n{completed.stderr}".strip()
         match = _VERSION.search(reported)
         if completed.returncode != 0 or match is None:
+            message = f"{self.executable} did not report a version"
+            if completed.returncode != 0:
+                message = f"{Path(self.executable).name} --version exited with status {completed.returncode}"
+                summary = _probe_failure_summary(completed.stderr or completed.stdout, self.executable)
+                if summary:
+                    message += f". {summary}"
+            output = reported
+            if len(output) > _EXCERPT:
+                half = _EXCERPT // 2
+                output = f"{output[:half]}\n...[{len(output) - _EXCERPT} characters omitted]...\n{output[-half:]}"
             raise _fault(
-                INTERPRETER_UNUSABLE, f"{self.executable} did not report a version",
+                INTERPRETER_UNUSABLE, message,
                 self.executable,
-                observed={"exitCode": completed.returncode, "output": _tail(reported)},
+                observed={"exitCode": completed.returncode, "output": output},
                 recovery="check that this is an application interpreter and that it starts",
             )
         return Interpreter(self.kind, self.executable, match.group(1))
@@ -156,7 +175,7 @@ class SubprocessRunner:
         script.write_text(source, encoding="utf-8")
 
         command = (self.interpreter.executable, *self.arguments, str(script))
-        environment = dict(os.environ, **self.environment) if self.environment else None
+        environment = native_environment(self.interpreter.kind, overrides=self.environment)
         started = time.monotonic()
         try:
             completed = subprocess.run(

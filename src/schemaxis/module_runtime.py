@@ -253,13 +253,18 @@ class ModuleSession:
 
 
 @contextmanager
-def runtime(document, *, backend=None, manager=None):
+def runtime(document, *, backend=None, manager=None, configured=None):
     """Trusted UI/CLI entry point; documents cannot request downloads or backends."""
     if current() is not None:
         yield current()
         return
     manager = manager or ModuleManager()
-    settings = manager.settings()
+    if configured:
+        from .adaptors import registry
+        native = all(configured.get(registry.resolve(child, legacy=True)[0]) for child in documents(document))
+        settings = manager.settings(default_backend='native' if native else 'container')
+    else:
+        settings = manager.settings()
     backend = backend or settings['backend']
     if backend == 'native':
         yield None

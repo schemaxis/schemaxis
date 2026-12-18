@@ -167,6 +167,9 @@ def installed():
     from .command import Command
     found = {Command.version: Command()}
     for entry in metadata.entry_points(group=GROUP):
+        if ':' not in entry.value:
+            # Package entries describe Studio manifests. Scheduler entries name an object.
+            continue
         adaptor = entry.load()
         adaptor = adaptor() if isinstance(adaptor, type) else adaptor
         found[adaptor.version] = adaptor

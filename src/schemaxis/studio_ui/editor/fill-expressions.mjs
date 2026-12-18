@@ -1,5 +1,6 @@
 // Copyright (C) 2026 David L. F. Gaden.
 import {readSpatialInput, spatialInput, spatialField} from './spatial-input.mjs';
+import {expressionTools, expressionType} from './expression-editor.mjs';
 // Keyboard-accessible expression forms generated from the authored schema.
 import {h} from '../lib/dom.mjs';
 import {contextFor, expand} from './schema-core.mjs';
@@ -14,14 +15,17 @@ function constants(nodes, name, context) {
   }))];
 }
 
-export function createExpressionForm({schema, value, pointer, kind, catalogue = {}, onChange}) {
+export function createExpressionForm({schema, value, pointer, kind, catalogue = {}, expressionCatalogue, expected, onChange}) {
   const element = h('div', {class: 'sx-fill-expression'});
   const controls = new Map();
   let extra = null;
   let reader = () => ({});
   const nodes = expressionNodes(schema, value, pointer).filter((node) => node.properties?.[kind]);
   const context = schema ? contextFor(schema) : null;
-  const field = (label, initial, {choices, json = false, spatial = false} = {}) => {
+  function assisted(input, label, expected) {
+    return expressionCatalogue ? expressionTools({input, label, expected, catalogue: expressionCatalogue}) : input;
+  }
+  const field = (label, initial, {choices, json = false, spatial = false, expected} = {}) => {
     const input = choices?.length ? h('select', {'aria-label': label},
       choices.map((choice) => h('option', {value: String(choice)}, String(choice))))
       : spatial ? spatialInput({label, value: initial}).element
@@ -29,7 +33,7 @@ export function createExpressionForm({schema, value, pointer, kind, catalogue = 
     if (choices?.length && choices.includes(initial)) input.value = String(initial);
     input.addEventListener('input', onChange);
     input.addEventListener('change', onChange);
-    element.append(h('label', {class: 'sx-fill-control'}, h('span', {}, label), input));
+    element.append(h('label', {class: 'sx-fill-control'}, h('span', {}, label), spatial ? assisted(input, label, expected) : input));
     const read = () => spatial ? readSpatialInput(input.value) : json ? JSON.parse(input.value) : input.value;
     controls.set(label, input);
     return read;
@@ -88,7 +92,7 @@ export function createExpressionForm({schema, value, pointer, kind, catalogue = 
         input.addEventListener('input', onChange);
         args.append(h('label', {class: 'sx-fill-control'},
           h('span', {}, `${name} · ${declaration.type || declaration.objectKind}`
-            + (declaration.required ? ' *' : '')), input));
+            + (declaration.required ? ' *' : '')), numeric ? assisted(input, `${name} argument`, expressionType(declaration)) : input));
         argumentsRead.push([name, () => numeric ? readSpatialInput(input.value) : JSON.parse(input.value)]);
       }
       onChange();
@@ -103,15 +107,15 @@ export function createExpressionForm({schema, value, pointer, kind, catalogue = 
     const allowed = constants(childNodes('$analytic'), 'type', context);
     const type = field('Analytic type', allowed[0], {choices: allowed});
     const values = field('Values (JSON array)', [0, 1], {json: true});
-    const start = field('Start (number or vector)', 0, {spatial: true});
-    const end = field('End (number or vector)', 1, {spatial: true});
-    const count = field('Count', 5, {spatial: true});
-    const elevation = field('Elevation', 0, {spatial: true});
+    const start = field('Start (number or vector)', 0, {spatial: true, expected: ['scalar', 'vector']});
+    const end = field('End (number or vector)', 1, {spatial: true, expected: ['scalar', 'vector']});
+    const count = field('Count', 5, {spatial: true, expected: 'scalar'});
+    const elevation = field('Elevation', 0, {spatial: true, expected: 'scalar'});
     const showAnalytic = () => {
       controls.get('Values (JSON array)').parentElement.hidden = type() !== 'values';
-      controls.get('Elevation').parentElement.hidden = type() !== 'orbit';
+      controls.get('Elevation').closest('.sx-fill-control').hidden = type() !== 'orbit';
       for (const key of ['Start (number or vector)', 'End (number or vector)', 'Count']) {
-        controls.get(key).parentElement.hidden = type() === 'values';
+        controls.get(key).closest('.sx-fill-control').hidden = type() === 'values';
       }
     };
     controls.get('Analytic type').addEventListener('change', showAnalytic);
@@ -127,7 +131,7 @@ export function createExpressionForm({schema, value, pointer, kind, catalogue = 
     };
   } else if (kind === '$expr') {
     const shared = spatialInput({label: 'Expression', value: {$expr: ''}, onChange});
-    element.append(shared.element); reader = shared.read;
+    element.append(assisted(shared.element, 'Expression', expected)); reader = shared.read;
   } else if (kind === '$calc') {
     const choices = constants(nodes, '$calc', context);
     const operation = field('Operation', choices.includes('add') ? 'add' : choices[0], {choices});
@@ -138,7 +142,7 @@ export function createExpressionForm({schema, value, pointer, kind, catalogue = 
     if (kind === '$sample') {
       const association = field('Association', 'POINTS', {choices: constants(nodes, 'association', context)});
       const name = field('Field name', '');
-      const index = field('Index', 0, {spatial: true});
+      const index = field('Index', 0, {spatial: true, expected: 'scalar'});
       reader = () => ({$sample: node(), association: association(), field: name(), index: index()});
     } else {
       const path = field('Observation path (JSON array)', ['bounds'], {json: true});

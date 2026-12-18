@@ -9,8 +9,11 @@ import {reportDiagnostics} from '../../editor/settle-server.mjs';
 import {openDialog} from '../../shell/dialog.mjs';
 import {diagnosticPointer, mapDiagnostics, operationPointer, validationRequest, valueAt} from './model.mjs';
 
-export function createActions({ctx, store, editor, params, load, viewers, showTab}) {
+export function createActions({ctx, store, editor, params, load, viewers, showTab, writable = () => true, navigationVersion = () => 0}) {
+  function requireWritable() { if (!writable()) throw Error('This input is read-only.'); }
+
   async function publish() {
+    requireWritable();
     const {record} = store.get();
     const baseline = params.operation
       ? JSON.stringify(valueAt(record.document, operationPointer(record, params.operation)), null, 2) : record.source;
@@ -50,6 +53,7 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
 
   async function save({as = false} = {}) {
     const record = await publish();
+    requireWritable();
     if (params.operation) {
       const problems = reportDiagnostics(ctx, editor, {document: params.document, show: () => showTab('input')});
       if (!problems.length) {
@@ -81,8 +85,11 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
         return;
       }
     }
-    const write = overwrite => ctx.api.post('/api/authoring', {action: 'write', document: record.id,
+    const write = overwrite => {
+      requireWritable();
+      return ctx.api.post('/api/authoring', {action: 'write', document: record.id,
       revision: record.revision, filename, ...(overwrite ? {overwrite: true} : {})});
+    };
     let result;
     try {
       result = await write(false);
@@ -101,12 +108,14 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
   async function travel(action) {
     await publish();
     const record = store.get().record;
+    requireWritable();
     await ctx.api.post('/api/authoring', {action, document: record.id, revision: record.revision});
     await load({force: true});
     await ctx.refresh();
   }
 
   async function preview(run = false) {
+    const navigation = navigationVersion();
     const validation = await validate({success: false});
     if (!validation.valid) return;
     if (params.operation && validation.validation?.requiresWorkflow) {
@@ -118,6 +127,7 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
       return;
     }
     const record = await publish();
+    requireWritable();
     if (params.operation) {
       const separate = await ctx.api.post('/api/documents', {action: 'new', provider: store.get().provider,
         name: `${params.operation} preview`, document: editor.getDocument()});
@@ -135,8 +145,8 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
     }
     const spatialDraft = {identity: record.id, revision: editor.getTextVersion()};
     const spatialInput = structuredClone(editor.getDocument());
-    const job = await ctx.api.post(run ? '/api/command' : '/api/preview',
-      {...(run ? {line: 'preview'} : {}), document: record.id, revision: record.revision});
+    const job = await ctx.api.post(run ? '/api/run' : '/api/preview',
+      {document: record.id, revision: record.revision});
     ctx.store.set({panelOpen: true, panelTab: 'jobs'});
     await ctx.refresh();
     const result = await ctx.api.waitForJob(job.job, {onUpdate: () => ctx.refresh()});
@@ -144,6 +154,7 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
     if (store.get().disposed) {
       return;
     }
+    if (result.status !== 'succeeded') throw Error(result.fault?.message || 'The job did not complete.');
     const spatial = result.result?.spatial;
     if (spatial?.inputDigest && Array.isArray(spatial.records)) {
       store.set({spatial: {root: spatialInput, draft: spatialDraft, response: spatial}});
@@ -153,8 +164,10 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
     ctx.notify.ok(native ? 'Native execution verified' : 'Planning checkpoint created', {
       body: native ? result.result.preview : 'No configured application was executed. Configure one to run natively.'});
     if (native) {
-      await viewers.showArtifacts(result.result.artifacts || []);
-      if (result.result.live && store.get().metadata.viewers.includes('3d')) {
+      const shown = await viewers.showArtifacts(result.result.artifacts || [], {preferImage: run,
+        showImage: () => navigationVersion() === navigation});
+      if (run && shown === 'image') return;
+      if (shown !== 'image' && result.result.live && store.get().metadata.viewers.includes('3d')) {
         await viewers.preview('3d', record);
       }
       ctx.openResults?.({collection: 'job-' + job.job});
@@ -210,8 +223,9 @@ export function createActions({ctx, store, editor, params, load, viewers, showTa
     }
   }
 
-  return {publish, inspect: live => perform(() => inspect(live)), validate: () => perform(validate), save: () => perform(save),
-    saveAs: () => perform(() => save({as: true})),
-    preview: () => perform(() => preview(false)), run: () => perform(() => preview(true)),
-    undo: () => perform(() => travel('undo')), redo: () => perform(() => travel('redo'))};
+  const edit = action => () => writable() ? perform(action) : undefined;
+  return {publish, inspect: live => !live || writable() ? perform(() => inspect(live)) : undefined,
+    validate: () => perform(validate), save: edit(save), saveAs: edit(() => save({as: true})),
+    preview: edit(() => preview(false)), run: edit(() => preview(true)),
+    undo: edit(() => travel('undo')), redo: edit(() => travel('redo'))};
 }

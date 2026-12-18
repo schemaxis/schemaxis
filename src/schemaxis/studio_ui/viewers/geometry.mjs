@@ -27,10 +27,13 @@ export function sameRevision(a, b) {
 }
 
 /** Camera basis. `forward` points from the target towards the eye; the view looks along -forward. */
-export function basis(yaw, pitch) {
+export function basis(yaw, pitch, roll = 0) {
   const forward = [Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch)];
   const right = [-Math.sin(yaw), Math.cos(yaw), 0];
-  return {forward, right, up: cross(forward, right)};
+  const up = cross(forward, right);
+  if (!roll) return {forward, right, up};
+  const c = Math.cos(roll), s = Math.sin(roll);
+  return {forward, right: add(mul(right, c), mul(up, s)), up: add(mul(up, c), mul(right, -s))};
 }
 
 /** Perspective cameras: walk mode, or orbit with a perspective projection. */
@@ -39,9 +42,9 @@ export function isPerspective(mode) {
 }
 
 /** Ray through normalised device coordinates (nx, ny in -1..1). */
-export function screenRay({nx, ny, aspect, scale = 1.15, yaw, pitch, mode = 'orbit', eye = [0, 0, 3],
+export function screenRay({nx, ny, aspect, scale = 1.15, yaw, pitch, roll = 0, mode = 'orbit', eye = [0, 0, 3],
   target = [0, 0, 0], fov = WALK_FOV}) {
-  const {right, up, forward} = basis(yaw, pitch);
+  const {right, up, forward} = basis(yaw, pitch, roll);
   if (isPerspective(mode)) {
     const tangent = Math.tan(fov / 2);
     const across = add(mul(right, nx * tangent * aspect), mul(up, ny * tangent));
@@ -56,9 +59,9 @@ export function screenRay({nx, ny, aspect, scale = 1.15, yaw, pitch, mode = 'orb
 }
 
 /** Project a normalised model point to device coordinates; depth is along the view direction. */
-export function projectPoint(point, {aspect, scale = 1.15, yaw, pitch, mode = 'orbit', eye = [0, 0, 3],
+export function projectPoint(point, {aspect, scale = 1.15, yaw, pitch, roll = 0, mode = 'orbit', eye = [0, 0, 3],
   target = [0, 0, 0], fov = WALK_FOV}) {
-  const {right, up, forward} = basis(yaw, pitch);
+  const {right, up, forward} = basis(yaw, pitch, roll);
   const perspective = isPerspective(mode);
   const q = sub(point, perspective ? eye : target);
   const depth = -dot(q, forward);
@@ -161,7 +164,8 @@ export function ensureBvh(mesh) {
   return mesh.bvh;
 }
 
-function nearestFace(mesh, origin, direction, axis, cut, side, projection) {
+/** Nearest visible ray intersection on a native triangle, in world and local coordinates. */
+export function nearestFace(mesh, origin, direction, axis, cut, side, projection) {
   let nearest = null;
   traverseBvh(ensureBvh(mesh), origin, direction, (index) => {
     const hit = rayTriangle(origin, direction, ...trianglePoints(mesh, index));
@@ -179,7 +183,7 @@ function nearestFace(mesh, origin, direction, axis, cut, side, projection) {
 }
 
 /** Parameter along segment a-b closest to the pick ray (orthographic) or pick pixel (perspective). */
-function closestOnSegment(a, b, origin, direction, projection) {
+export function closestOnSegment(a, b, origin, direction, projection) {
   if (projection) {
     const cameraForward = basis(projection.yaw, projection.pitch).forward;
     let da = -dot(sub(a, projection.eye), cameraForward);

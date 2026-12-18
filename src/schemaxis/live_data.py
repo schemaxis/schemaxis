@@ -19,6 +19,7 @@ from .storage import digest as input_digest
 from .spatial_actions import Draft, Visit, Expression, spatial_eval
 from .spatial_load import Closure, wanted_nodes
 from .live_transport import ProcessSession, owner_matches
+from .unfilled import find_unfilled, reject_unfilled
 
 
 class DataProcess(ProcessSession):
@@ -532,8 +533,11 @@ class LiveDataSession:
         for node in closure.raw:
             try: loaded = (node['id'], self.signature(draft, closure, node['id'], state)) in resident
             except Exception: loaded = False
-            nodes.append({'id': node['id'], 'filter': node.get('filter'), 'reader': node['id'] in readers,
-                          'source': not node.get('inputs'), 'loaded': loaded, 'observed': node['id'] in known})
+            row = {'id': node['id'], 'filter': node.get('filter'), 'reader': node['id'] in readers,
+                   'source': not node.get('inputs'), 'loaded': loaded, 'observed': node['id'] in known}
+            if unfilled := find_unfilled(node):
+                row['unfilled'] = [field['label'] for field in unfilled]
+            nodes.append(row)
         return {'supported': scope.adaptor.extents is True, 'nodes': nodes, **status}
 
     def refresh(self, request, *, locations=None, timeout=300, missing_only=False):
@@ -564,6 +568,7 @@ class LiveDataSession:
         if self.closed: fail('SESSION_CLOSED', 'Open a new Live Data session')
         from .adaptors import registry
         from .configuration import locations as configured_locations
+        from .configuration import native_provider
         draft = Draft(request)
         member = draft.selected
         if member.scope.adaptor.extents is not True:
@@ -579,7 +584,7 @@ class LiveDataSession:
         requested = set(roots)
         provider = member.scope.adaptor.name
         family = (provider, request.get('sessionDocument'), draft.operation)
-        with self.lock:
+        with self.lock, native_provider(provider):
             view = self.view_of(request, draft)
             # Documents with different sources keep separate resident pipelines.
             # Prefer the one sharing the most unchanged upstream sources.
@@ -589,7 +594,7 @@ class LiveDataSession:
             for n in current_sources:
                 try: source_keys[n] = self.signature(draft, closure, n, state)
                 except Exception: continue
-            needed = closure.upstream(roots)
+            needed = closure.upstream(roots, include_time_source=False)
             wanted = set(needed)
             for key, worker in self.workers.items():
                 if key[:3] != family and not (resident_only and key[0] == provider): continue
@@ -639,6 +644,22 @@ class LiveDataSession:
             roots = [*roots, *(n for n in record['nodes'] if n in matching and n not in roots)] if retained else roots
             nodes = closure.upstream(roots)
             document = closure.document(nodes, draft.envelope)
+            reject_unfilled(document)
+            extents = registry.metadata(provider)['extents']
+            locations = configured_locations(locations or {})
+            time_source = None
+            fresh_times = False
+            if isinstance(document.get('times'), dict) and 'selectTimes' in extents:
+                from .spatial_load import resolve_case_times
+                time_source = self.signature(draft, closure, document['times']['source'], {})
+                times = retained['plan']['times'] if retained else next(
+                    (w['plan']['times'] for key, w in self.workers.items()
+                     if key[:3] == family and w.get('timeSource') == time_source
+                     and alive(w['client']) and not w.get('uncertain')), None)
+                if resident_only and times is None:
+                    return self.evaluate(request)
+                fresh_times = times is None
+                document = resolve_case_times(document, extents, locations, timeout, self.directory, times)
             projected_plan = replay(retained['plan'], record['steps']) if retained and record['steps'] else (
                 retained['plan'] if retained else None)
             if kept:
@@ -647,8 +668,8 @@ class LiveDataSession:
                     if resident_only: return self.evaluate(request)
                     fail('LIVE_DATA_CONFLICT', 'Loading this would retire resident nodes another view still uses; '
                          'disable Live Data or use that view', nodes=sorted(kept))
-            setup = registry.binding(registry.metadata(provider)['extents']['setup'])
-            master, interpreter, arguments = setup(document, configured_locations(locations or {}))
+            setup = registry.binding(extents['setup'])
+            master, interpreter, arguments = setup(document, locations)
             mapped = {'timeIndex': state['timeIndex'], 'indices': closure.indices(nodes, state['indices'])}
             from .spatial_load import visit_of
             concrete = visit_of(master, master.select([*roots, *kept]), mapped)
@@ -704,9 +725,30 @@ class LiveDataSession:
                     self.visits.pop(key, None)
                 raise
             grouped = {}
-            for item in response['extents']:
+            from .spatial_load import measured_extents
+            case_time = concrete['time'] if time_source is not None else None
+            for item in measured_extents(response['extents'], case_time):
                 if item['node'] in nodes: grouped.setdefault(item['node'], []).append(item)
             signatures = {node: self.signature(draft, closure, node, state) for node in nodes}
+            if fresh_times and self.cache:
+                # A fresh native lookup after unload may select another case time.
+                # Check all saved positions in the same authored recipe.
+                for signature, items in list(self.cache.items()):
+                    if not items or 'caseTime' not in items[0]:
+                        continue
+                    measured_state = self.visits[signature]
+                    index = measured_state['timeIndex']
+                    if index < len(master.times) and master.times[index] == items[0]['caseTime']:
+                        continue
+                    node = items[0]['node']
+                    try:
+                        if signature != self.signature(draft, closure, node, measured_state):
+                            continue
+                    except SchemaxisError:
+                        continue
+                    self.cache.pop(signature, None)
+                    self.cache_owners.pop(signature, None)
+                    self.visits.pop(signature, None)
             for node, items in grouped.items():
                 self.cache[signatures[node]] = copy.deepcopy(items)
                 self.cache_owners.setdefault(signatures[node], set()).add(family)
@@ -720,7 +762,8 @@ class LiveDataSession:
             sources = {n for n in nodes if n in current_sources} | {n for n in kept if n in record['sources']}
             retained.update(evidence={n: evidence[n] for n in response['nodes']}, sources=sorted(sources & set(response['nodes'])),
                             nodes=response['nodes'], pid=response['pid'], owner=response['owner'], plan=copy.deepcopy(plan), state=copy.deepcopy(state),
-                            mapped=copy.deepcopy(mapped), lastLoad={k: response[k] for k in ('reused', 'updated', 'created')})
+                            mapped=copy.deepcopy(mapped), timeSource=time_source,
+                            lastLoad={k: response[k] for k in ('reused', 'updated', 'created')})
         observations = self.observations(request)
         return {**self.evaluate(request), 'observations': observations, 'liveData': self.status()}
 
@@ -806,9 +849,12 @@ class LiveDataSession:
 
     def serve(self, key, worker, draft, closure, state, needed):
         """Project already measured owned nodes without applying any native branch."""
+        from .spatial_load import measured_extents
         response = self.preserving_request(worker, 'data-measure', expected=worker['owner'], nodes=list(needed))
+        case_time = response['owner']['visit']['time'] if worker.get('timeSource') is not None else None
+        measured = measured_extents(response['extents'], case_time)
         for node in needed:
-            items = [item for item in response['extents'] if item['node'] == node]
+            items = [item for item in measured if item['node'] == node]
             if items:
                 signature = self.signature(draft, closure, node, state)
                 self.cache[signature] = copy.deepcopy(items)
@@ -817,23 +863,29 @@ class LiveDataSession:
         worker.update(nodes=response['nodes'], pid=response['pid'], owner=response['owner'],
                       lastLoad={k: response[k] for k in ('reused', 'updated', 'created')})
 
-    def inspect(self, request, node, *, port=0, geometry=False, locations=None):
+    def inspect(self, request, node, *, port=0, geometry=False, locations=None, resident_only=False,
+                refresh_resident=False):
         """Inspect the same native objects used for extent calculations."""
         with self.lock:
-            self.load({**request, 'nodes': [node]}, locations=locations)
+            if refresh_resident:
+                self.load({**request, 'nodes': [node]}, locations=locations, resident_only=True)
+            elif resident_only: self.status()
+            else: self.load({**request, 'nodes': [node]}, locations=locations)
             draft = Draft(request)
             closure = Closure(draft.selected)
             key = self.signature(draft, closure, node, Visit(draft, False).state)
             view = self.view_of(request, draft)
             worker = None
-            for candidate in self.workers.values():
+            for worker_key, candidate in self.workers.items():
                 record = self.resident(candidate, view, closure)
-                if (record is not None and not record['steps'] and node not in record['excluded']
+                if (record is not None and self.ready(candidate, record) and node not in record['excluded']
                         and record['signatures'].get(node) == key):
+                    if record['steps']: self.align(worker_key, candidate, record)
                     worker = candidate
                     break
             if worker is None:
-                fail('UNKNOWN_NODE', 'No resident worker holds this node in this view', node)
+                fail('NOT_RESIDENT' if resident_only or refresh_resident else 'UNKNOWN_NODE',
+                     'No resident worker holds this node in this view', node)
             result = self.preserving_request(worker, 'data-inspect', node=node, port=port, geometry=geometry)
             return {**result, 'liveData': self.status()}
 

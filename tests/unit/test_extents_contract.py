@@ -9,15 +9,28 @@ from schemaxis.expressions import recorded_extents
 class ExtentsContract(unittest.TestCase):
     def test_paraview_and_blender_declare_a_provider_and_discovery_reports_the_capability(self):
         providers = {item['id']: item for item in registry.discover()['providers']}
-        for name in ('paraview', 'blender'):
+        bindings = {'paraview': {'setup', 'native', 'inspect', 'relabel', 'selectTimes'},
+                    'blender': {'setup', 'native'}}
+        for name, expected in bindings.items():
             declared = registry.metadata(name)['extents']
-            self.assertEqual(set(declared), {'setup', 'native'})
+            self.assertEqual(set(declared), expected)
             for path in declared.values():
                 self.assertTrue(path.startswith('schemaxis.adaptors.' + name + '.'))
                 self.assertTrue(callable(registry.binding(path)))
             self.assertIs(providers[name]['authoring']['extents'], True)
         self.assertIs(providers['gmsh']['authoring']['extents'], False)
         self.assertNotIn('extents', registry.metadata('gmsh'))
+
+    def test_case_time_source_with_inputs_is_refused_before_launch(self):
+        from schemaxis.adaptors.paraview.integration import extentsTimes
+
+        document = {'version': 'schemaxis/1',
+                    'times': {'source': 'slice', 'select': 'latest'},
+                    'nodes': [{'id': 'reader', 'filter': 'wavelet'},
+                              {'id': 'slice', 'filter': 'slice', 'inputs': {'input': 'reader'}}]}
+        with self.assertRaises(SchemaxisError) as caught:
+            extentsTimes(document, {}, 30, '.')
+        self.assertEqual(caught.exception.fault.code, 'INVALID_TIME_SOURCE')
 
     def test_a_manifest_names_both_bindings_inside_its_own_package(self):
         manifest = {'id': 'sample', 'version': 'schemaxis.sample/1',

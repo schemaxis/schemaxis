@@ -4,6 +4,7 @@ import {ownerAt} from './model.mjs';
 import {replacing} from '../../editor/fill-data.mjs';
 import {escapeSegment} from '../../editor/json-pointer.mjs';
 import {spatialAction, spatialRequest} from '../spatial/host.mjs';
+import {loadExpressionCatalogue} from '../../editor/expression-editor.mjs';
 
 /** Connect the same picker to saved editors, dirty drafts and repeated fill markers. */
 export function bindVariables(ctx, editor, {snapshot, changed = () => {}, label = 'Current document · edits remain in this draft until saved.'} = {}) {
@@ -52,6 +53,12 @@ export function bindVariables(ctx, editor, {snapshot, changed = () => {}, label 
     return {ok: true};
   });
   editor.setOption('chooseValue', pick);
+  editor.setOption('getExpressionCatalogue', async pointer => {
+    const owner = await context();
+    const target = (owner.base || '') + pointer;
+    const scope = ownerAt(owner.root, target);
+    return loadExpressionCatalogue(ctx.api, owner.root, scope.base, target);
+  });
   editor.setOption('variablesContext', context);
   return {context, pick};
 }

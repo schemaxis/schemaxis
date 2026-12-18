@@ -16,7 +16,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 from . import geometry
 
 VERSION='schemaxis.openscad/1'
@@ -114,14 +116,15 @@ REOPEN='import("part.stl",convexity=10);\n'
 def commands(executable,directory):
     return {'version':[executable,'--version'],**{stage:[executable,'--hardwarnings','--export-format','binstl','-o',str(directory/out),str(directory/source)] for stage,out,source in [('construct','part.stl','part.scad'),('reopen','reopened.stl','reopen.scad')]}}
 def stage_inputs(stage):return [] if stage=='version' else ['part.scad'] if stage=='construct' else ['part.stl','reopen.scad']
-def launcher(directory,stage,command):
+def launcher(directory,stage,command, *, library_aware=False):
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'+f'command={command!r}\npaths={[str(directory/n) for n in stage_inputs(stage)]!r}\nbindings={{}}\n'
         +'resource.setrlimit(resource.RLIMIT_AS,(2147483648,2147483648))\nresource.setrlimit(resource.RLIMIT_FSIZE,(4194304,4194304))\nresource.setrlimit(resource.RLIMIT_CPU,(60,60))\n'
         +'for name in paths:\n    fd=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))\n    with os.fdopen(fd,"rb") as stream:\n        info=os.fstat(stream.fileno())\n'
         +f'        if not stat.S_ISREG(info.st_mode) or info.st_size>{LIMIT}: raise ValueError("invalid native input")\n        data=stream.read({LIMIT+1})\n'
         +'    bindings[name]=hashlib.sha256(data).hexdigest()\n'
         +f'Path({str(directory/(stage+"-inputs.json"))!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
-        +'os.execve(command[0],command,{"LANG":"C","HOME":str(Path.cwd()),"QT_QPA_PLATFORM":"offscreen","PATH":"/usr/bin:/bin"})\n')
+        +'os.execve(command[0],command,' + isolated_environment_source('{"LANG":"C","HOME":str(Path.cwd()),"QT_QPA_PLATFORM":"offscreen","PATH":"/usr/bin:/bin"}', library_aware=library_aware)
+        + ')\n')
 def artifacts(directory):return [{'file':str(directory/n),'kind':kind,'sha256':digest(directory,n)} for n,kind in [('part.stl','geometry'),('part.scad','text'),('part-summary.json','text')]]
 def evidence_names():return {'authored.json','plan.json','reopen.scad','reopened.stl',*[s+x for s in ('version','construct','reopen') for x in ('-launcher.py','-inputs.json','-submission.json','.stdout','.stderr')]}
 def runtime_identity(directory):
@@ -158,8 +161,9 @@ def run(document,directory,*,executable=None,timeout=300):
     try:
         (directory/'part.scad').write_text(scad(p));(directory/'reopen.scad').write_text(REOPEN)
         for stage,command in commands(str(executable),directory).items():
-            path=directory/(stage+'-launcher.py');path.write_text(launcher(directory,stage,command))
-            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory)})
+            path=directory/(stage+'-launcher.py')
+            write_isolated_launcher(path, launcher, directory, stage, command)
+            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory)}, isolated=True)
             if stage=='version':runtime_identity(directory)
         atomic_json(directory/'part-summary.json',inspect(directory,p))
         atomic_json(directory/'verification.json',{'executable':str(executable),'runtime':runtime_identity(directory),'artifacts':artifacts(directory),'evidence':{n:digest(directory,n) for n in evidence_names()}})
@@ -186,7 +190,7 @@ def verify(directory,require_result=True):
         for stage,command in commands(executable,directory).items():
             submission=read(directory,stage+'-submission.json');interpreter=submission.get('interpreter',{}).get('executable');path=directory/(stage+'-launcher.py')
             if not isinstance(interpreter,str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand')!=[interpreter,str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode']!=0:fail('VERIFICATION_FAILED','native command/completion differs',stage)
-            if bounded(path).decode()!=launcher(directory,stage,command):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
             if read(directory,stage+'-inputs.json')!={str(directory/n):digest(directory,n) for n in stage_inputs(stage)}:fail('VERIFICATION_FAILED','native input binding differs',stage)
         runtime=runtime_identity(directory)
         if receipt['runtime']!=runtime:fail('VERIFICATION_FAILED','native runtime identity differs')

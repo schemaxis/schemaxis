@@ -60,7 +60,8 @@ export class Api {
       }
       const checkResult = response.ok && path === '/api/spatial'
         && body?.action === 'spatial_check' && data?.ok === false;
-      if (data && data.fault && !checkResult) {
+      const failedJob = response.ok && path.startsWith('/api/jobs/') && data?.status === 'failed';
+      if (data && data.fault && !checkResult && !failedJob) {
         throw new ApiError(data.fault);
       }
       if (!response.ok) {

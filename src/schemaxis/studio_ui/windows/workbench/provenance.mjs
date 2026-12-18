@@ -23,8 +23,11 @@ export async function verifiedArtifact(api, artifact, signal) {
   return {bytes, digest, contentType: response.headers.get('Content-Type')};
 }
 
-export function staleReason(reference, record, digests) {
-  if (reference.origin !== 'sample' && reference.document
+export function staleReason(reference, record, digests, draftRevision) {
+  if (reference.draftRevision !== undefined && (reference.document !== record?.id || reference.draftRevision !== draftRevision)) {
+    return 'The input draft changed after this reference was captured.';
+  }
+  if (reference.draftRevision === undefined && reference.origin !== 'sample' && reference.document
       && (reference.document !== record?.id || reference.revision !== record?.revision)) {
     return 'The authored input changed after this reference was captured.';
   }

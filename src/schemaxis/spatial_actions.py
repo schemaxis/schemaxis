@@ -222,10 +222,14 @@ class Visit:
         self.reason = 'needs-data'
         self.observed = {}
         self.loaded = False
+        self.case_time = None
         if self.observations is not None:
             self.read_observations()
 
     def read_observations(self):
+        self.observed.clear()
+        self.loaded = False
+        self.case_time = None
         given = self.observations
         if not isinstance(given, dict) or not isinstance(given.get('extents'), list):
             fail('INVALID_REQUEST', 'observations are passed back as spatial_load returned them', '$.observations')
@@ -233,12 +237,21 @@ class Visit:
                 or given.get('state') != self.state):
             self.reason = 'stale-data'
             return
-        self.loaded = True
+        case_times = set()
         for item in given['extents']:
             if not isinstance(item, dict) or not isinstance(item.get('node'), str) or type(item.get('port')) is not int:
                 fail('INVALID_REQUEST', 'an observed extent names a node and port', '$.observations.extents')
             record = self.observed.setdefault(item['node'], {'extents': []})
             status = item.get('status')
+            if 'caseTime' in item:
+                value = item['caseTime']
+                try:
+                    finite = type(value) in (int, float) and math.isfinite(value)
+                except OverflowError:
+                    finite = False
+                if not finite:
+                    fail('INVALID_REQUEST', 'caseTime must be a finite number', '$.observations.extents')
+                case_times.add(value)
             if status == 'fault':
                 record['extentsFault'] = item.get('fault') if isinstance(item.get('fault'), dict) else {}
                 continue
@@ -246,6 +259,12 @@ class Visit:
             ports.extend([None] * (item['port'] + 1 - len(ports)))
             ports[item['port']] = (list(item['bounds']) if status == 'ok'
                                    else list(expressions.INVALID_SIX) if status == 'empty' else None)
+        if len(case_times) > 1:
+            self.reason = 'stale-data'
+            self.observed.clear()
+            return
+        self.loaded = True
+        self.case_time = next(iter(case_times), None)
 
     def source(self, kind):
         return {'kind': kind, 'inputDigest': self.draft.digest, 'state': copy.deepcopy(self.state)}
@@ -267,6 +286,8 @@ class Visit:
         times = member.document.get('times', [0.0])
         if isinstance(times, list) and self.time_index < len(times) and type(times[self.time_index]) in (int, float):
             return times[self.time_index]
+        if isinstance(times, dict) and member is self.draft.selected:
+            return self.case_time
         return None
 
     def context(self, member, location):
@@ -306,7 +327,7 @@ def resolve(record, kind, profile, visit, literal, compute):
     return record
 
 
-def entry_record(draft, member, section, key, visit, explain=False, named=False):
+def entry_record(draft, member, section, key, visit, explain=False, named=False, types=SPATIAL):
     """Record of one entry; None when it is not a scalar, vector or box and was not named."""
     scope, raw = member.scope, member.scope.sections[section][key]
     path = pointer(pointer('', section), key)
@@ -319,7 +340,7 @@ def entry_record(draft, member, section, key, visit, explain=False, named=False)
         binding = scope.entry(section, key)
     except expr.ExprFault as fault:
         return faulted(record, located(fault, member.location(path)))
-    if binding.type not in SPATIAL and not named:
+    if binding.type not in types and not named:
         return None
     profile = binding.profile
     record.update(type=binding.type, phase=expr.PHASES[profile.phase], dependsOn=depends_on(profile))
@@ -542,12 +563,12 @@ def spatial_check(request):
     return draft.response(**result)
 
 
-def records(draft, visit, identities=None, explain=False):
+def records(draft, visit, identities=None, explain=False, types=SPATIAL):
     result = []
     if identities is None:
         for member in draft.listed():
             for section, key in member.entries():
-                record = entry_record(draft, member, section, key, visit, explain)
+                record = entry_record(draft, member, section, key, visit, explain, types=types)
                 if record is not None:
                     result.append(record)
         return result
@@ -565,16 +586,31 @@ def records(draft, visit, identities=None, explain=False):
 
 
 def spatial_list(request, explain=False):
+    from .expr.checker import BOX_PROPERTIES, VECTOR_PROPERTIES
     draft = Draft(request)
     visit = Visit(draft, False)
-    entries = records(draft, visit, None, explain)
+    types = TYPED if request.get('includeTypedEntries') is True else SPATIAL
+    entries = records(draft, visit, None, explain, types)
     axes, states = [], 1
     for member in draft.listed():
         found, count = axes_of(member)
         axes.extend(found)
         if member is draft.selected:
             states = count
-    return draft.response(entries=entries, sweeps=axes, states=states, functions=functions())
+    authoring = {}
+    if request.get('includeTypedEntries') is True:
+        authoring['syncGroups'] = sorted(expressions.sync_names(draft.input))
+        for record in entries:
+            text = record.get('expression')
+            if text and 'sweep' in text and 'type' in record:
+                tree = expr.syntax.parse(text)
+                if isinstance(tree, expr.syntax.Call) and tree.name == 'sweep':
+                    fields = [text[start:end] for start, end in tree.argument_ranges[:3]]
+                    record['linearSweep'] = dict(zip(('start', 'end', 'count'), fields))
+                    if len(tree.arguments) == 4:
+                        record['linearSweep']['sync'] = tree.arguments[3].value
+    return draft.response(entries=entries, sweeps=axes, states=states, functions=functions(), **authoring,
+                          properties={VECTOR: dict(VECTOR_PROPERTIES), BOX: dict(BOX_PROPERTIES)})
 
 
 def spatial_eval(request):

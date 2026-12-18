@@ -19,20 +19,24 @@ export function installDocumentActions(ctx) {
 }
 
 /** Open a saved input or design file. It joins the workspace, or its existing document is shown. */
-export async function openFile(ctx, {provider} = {}) {
-  const file = await ctx.call(() => pickFile(ctx, {label: 'input file', extensions: ['.json', '.yaml', '.yml']}),
+export async function openFile(ctx, {provider, folder = false, readOnly = false} = {}) {
+  const file = await ctx.call(() => pickFile(ctx, {label: folder ? 'template folder' : 'input file', extensions: ['.json', '.yaml', '.yml', '.schemaxis'],
+    allowFolder: folder, desktop: !folder}),
     {title: 'Could not choose a file'});
   if (!file) return null;
-  const result = await ctx.call(() => ctx.api.post('/api/documents', {action: 'open', file, ...(provider ? {provider} : {})}),
+  const result = await ctx.call(() => ctx.api.post('/api/documents', {action: 'open', file, readOnly: readOnly || ctx.role() === 'user', ...(provider ? {provider} : {})}),
     {title: 'Could not open the file'});
   if (result) {
     await ctx.refresh();
-    ctx.openDocument(result.id);
+    if (result.view === 'file-inspection')
+      ctx.windows.open(result.view, {id: result.file, file: result.file});
+    else ctx.openDocument(result.id, {readOnly});
   }
   return result;
 }
 
 async function create(ctx, request, {fill = false} = {}) {
+  if (ctx.role() === 'user') return;
   const result = await ctx.call(() => ctx.api.post('/api/documents', {action: 'new', ...request}),
     {title: 'Could not create the document'});
   if (result) {
@@ -44,6 +48,7 @@ async function create(ctx, request, {fill = false} = {}) {
 }
 
 export async function newDesign(ctx) {
+  if (ctx.role() === 'user') return;
   const name = h('input', {class: 'input', name: 'name', value: 'New workflow', required: true});
   const value = await openDialog({
     title: 'New workflow design',
@@ -62,6 +67,7 @@ export async function newDesign(ctx) {
 
 /** Choose an adaptor, name the instance, optionally start from a template. */
 export async function newInstance(ctx, {provider: preset} = {}) {
+  if (ctx.role() === 'user') return;
   const adaptors = ctx.store.get().adaptors.filter((item) => !item.hostOnly);
   let selected = adaptors.some((item) => item.id === preset) ? preset : null;
   const search = h('input', {class: 'input', placeholder: 'Search by name, purpose or operation…',
@@ -172,13 +178,19 @@ export function documentChooser(ctx, {title, description, providers, createLabel
   };
   const unsubscribe = ctx.store.watch((state) => state.server, render);
   render();
+  const createButton = h('button', {class: 'button primary', hidden: ctx.role() === 'user', onClick: onCreate}, icon('plus'), createLabel);
+  const inspectButton = h('button', {class: 'button', hidden: ctx.role() === 'user',
+    onClick: () => ctx.bus.emit('open-file', {readOnly: true})}, 'Open read-only…');
+  const offRole = ctx.store.watch(state => state.settings, () => {
+    createButton.hidden = inspectButton.hidden = ctx.role() === 'user';
+  });
   const element = h('div', {class: 'chooser'},
     h('div', {class: 'chooser-header'},
       h('div', {}, h('h2', {}, title), h('p', {class: 'secondary-text'}, description)),
       h('div', {class: 'start-app-actions'},
         h('button', {class: 'button', dataset: {action: 'open-file'}, title: 'Open a saved input file from disk',
           onClick: onOpen || (() => ctx.bus.emit('open-file'))}, icon('folder'), 'Open…'),
-        h('button', {class: 'button primary', onClick: onCreate}, icon('plus'), createLabel))),
+        inspectButton, createButton)),
     h('div', {class: 'card'}, list));
-  return {element, dispose: unsubscribe};
+  return {element, dispose() { unsubscribe(); offRole(); }};
 }

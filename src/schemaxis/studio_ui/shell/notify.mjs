@@ -10,6 +10,39 @@ const DURATION = {info: 4000, ok: 3500, warn: 8000, error: 0};
 
 let nextId = 1;
 
+function nativeOutput(fault) {
+  return typeof fault.observed?.output === 'string' ? fault.observed.output : undefined;
+}
+
+/** Plain-text diagnostic shared by toasts and the bottom panel. */
+export function notificationText(entry) {
+  const heading = entry.body ? `${entry.title} — ${entry.body}` : entry.title;
+  const location = [entry.code, entry.location].filter(Boolean).join(entry.code ? ' at ' : '');
+  return [`[${entry.time.toISOString()}] ${entry.level.toUpperCase()} ${heading}`, location, entry.details].filter(Boolean).join('\n');
+}
+
+/** Copy without adding a new entry to the history being copied. */
+export function copyButton(label, getText, {disabled = false} = {}) {
+  return h('button', {type: 'button', class: 'button ghost small', disabled, onClick: async (event) => {
+    event.stopPropagation();
+    const button = event.currentTarget;
+    const idle = button.textContent;
+    button.disabled = true;
+    try {
+      await navigator.clipboard.writeText(getText());
+      button.textContent = 'Copied';
+      button.removeAttribute('title');
+    } catch (error) {
+      button.textContent = 'Copy failed';
+      button.title = error.message;
+    }
+    setTimeout(() => {
+      button.disabled = false;
+      button.textContent = idle;
+    }, 1500);
+  }}, label);
+}
+
 export class Notifier {
   constructor() {
     this.suppressed = false;
@@ -19,9 +52,9 @@ export class Notifier {
   }
 
   /** Record and show a message. Returns the entry. */
-  push(level, title, {body, code, location, source, actions, sticky} = {}) {
+  push(level, title, {body, code, location, source, actions, sticky, details} = {}) {
     const entry = {
-      id: nextId++, level, title, body, code, location, source,
+      id: nextId++, level, title, body, code, location, source, actions, details,
       time: new Date(),
     };
     const log = [...this.store.get().log, entry].slice(-500);
@@ -30,7 +63,7 @@ export class Notifier {
       update.problems = [...this.store.get().problems, entry];
     }
     this.store.set(update);
-    this.toast(entry, actions, sticky);
+    this.toast(entry, actions, sticky, level === 'error' || level === 'warn' ? {problem: entry.id} : {});
     return entry;
   }
 
@@ -55,6 +88,7 @@ export class Notifier {
       body: message + recovery,
       code: fault.code,
       location: fault.location,
+      details: nativeOutput(fault),
       source,
       actions,
     });
@@ -67,25 +101,38 @@ export class Notifier {
     const entries = diagnostics.map((item) => ({
       id: nextId++, group, level: item.severity === 'warning' ? 'warn' : 'error', title,
       body: item.message, code: item.code, location: `${item.pointer || item.location || '$'}${item.line ? ` · line ${item.line}, column ${item.column || 1}` : ''}`, source,
-      actions: actions(item), time: new Date(),
+      actions: actions(item), details: nativeOutput(item), time: new Date(),
     }));
     this.store.set((state) => ({problems: [...state.problems, ...entries],
       log: [...state.log, ...entries].slice(-500)}));
     this.toast({level: entries.some((item) => item.level === 'error') ? 'error' : 'warn',
-      title: `${entries.length} problem${entries.length === 1 ? '' : 's'} — see Problems`, activate: () => this.openProblems?.()},
-      [{label: 'Show Problems', run: () => this.openProblems?.()}]);
+      title: problemSummary(entries.length), activate: () => this.openProblems?.()},
+      [{label: 'Show Problems', run: () => this.openProblems?.()}], false, {group});
     return entries;
   }
 
   dismissProblem(id) {
     this.store.set((state) => ({problems: state.problems.filter((item) => item.id !== id)}));
+    this.container.querySelector(`[data-problem="${id}"]`)?.remove();
+    const remaining = this.store.get().problems;
+    for (const toast of this.container.querySelectorAll('[data-group]')) {
+      const count = remaining.filter((item) => item.group === Number(toast.dataset.group)).length;
+      if (count) toast.querySelector('.toast-title').textContent = problemSummary(count);
+      else toast.remove();
+    }
   }
 
   clearProblems() {
     this.store.set({problems: []});
+    for (const toast of this.container.querySelectorAll('[data-problem], [data-group]')) toast.remove();
   }
 
-  toast(entry, actions = [], sticky = false) {
+  /** Format pending problems in the same order as the Problems tab. */
+  problemText() {
+    return [...this.store.get().problems].reverse().map(notificationText).join('\n\n');
+  }
+
+  toast(entry, actions = [], sticky = false, dataset = {}) {
     if (this.suppressed) return;
     const close = () => {
       element.remove();
@@ -97,7 +144,11 @@ export class Notifier {
         close();
       },
     }, action.label));
+    if (dataset.problem) actionButtons.push(copyButton('Copy', () => notificationText(entry)));
+    if (dataset.group) actionButtons.push(copyButton('Copy all', () => this.problemText()),
+      h('button', {type: 'button', class: 'button ghost small', onClick: () => this.clearProblems()}, 'Clear all'));
     const element = h('div', {class: ['toast', entry.level], role: entry.level === 'error' ? 'alert' : 'status',
+      dataset,
       onClick: entry.activate ? event => { if (!event.target.closest('button')) entry.activate(); } : undefined},
       icon(ICONS[entry.level]),
       h('div', {},
@@ -116,6 +167,10 @@ export class Notifier {
       setTimeout(close, duration);
     }
   }
+}
+
+function problemSummary(count) {
+  return `${count} problem${count === 1 ? '' : 's'} — see Problems`;
 }
 
 /** Turn FAULT_CODE into "Fault code". */

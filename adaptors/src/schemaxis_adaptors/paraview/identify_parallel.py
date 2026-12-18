@@ -3,6 +3,7 @@
 import sys
 
 from paraview import servermanager
+from paraview.simple import GetParaViewSourceVersion
 from vtkmodules.vtkParallelCore import vtkMultiProcessController
 
 controller = vtkMultiProcessController.GetGlobalController()
@@ -11,3 +12,4 @@ if controller.GetNumberOfProcesses() != int(sys.argv[1]):
 manager = servermanager.vtkSMProxyManager
 print('SCHEMAXIS_VERSION', f'{manager.GetVersionMajor()}.{manager.GetVersionMinor()}.{manager.GetVersionPatch()}',
       flush=True)
+print('SCHEMAXIS_BUILD', GetParaViewSourceVersion(), flush=True)

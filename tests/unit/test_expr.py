@@ -6,6 +6,7 @@ import unittest
 
 from schemaxis.expr import (CONSTANT, OBSERVED, VISIT, Binding, Environment, ExprFault, HostFunction, Info,
                             INVALID, Namespace, check, classify, evaluate, parse, to_json)
+from schemaxis.expr.evaluator import arithmetic
 
 BODY = {'min': [0, -0.9, 0.2], 'max': [4.5, 0.9, 1.4]}
 WHEELS = [0.5, 3.6, -1, 1, 0, 0.7]
@@ -120,6 +121,10 @@ class TwentyExamples(ExpressionCase):
             ('union(body, wheels)', 'box', MODEL),
             ('model.size', 'vector', [4.5, 2, 1.4]),
             ('model.span', 'scalar', 5.119570294468081),
+            ('model.volume', 'scalar', 12.6),
+            ('model.size.X', 'scalar', 4.5),
+            ('model.size.Y', 'scalar', 2),
+            ('model.size.Z', 'scalar', 1.4),
             ('model.inflate(zoom)', 'box', {'min': [-1.17, -1.52, -0.364], 'max': [5.67, 1.52, 1.764]}),
             ('vector(model.mid.x, model.max.y, model.min.z)', 'vector', [2.25, 1, 0]),
             ('intersect(body, wheels)', 'box', {'min': [0.5, -0.9, 0.2], 'max': [3.6, 0.9, 0.7]}),
@@ -140,6 +145,9 @@ class TwentyExamples(ExpressionCase):
     def test_invalid_box_read(self):
         self.fault('intersect(body, ground).mid', 'EXPR_INVALID_BOX', source='intersect(body, ground)')
         self.fault('intersect(body, ground).corner(0)', 'EXPR_INVALID_BOX', source='intersect(body, ground)')
+        self.fault('box().volume', 'EXPR_INVALID_BOX', source='box()')
+        self.assertEqual(value('ground.volume'), 0)
+        self.assertEqual(value('box(0, 1e200, 0, 1e200, 1, 1).volume'), 0)
 
     def test_visit_and_observed(self):
         checked = check('lerp(model.min, model.max, t)', DOCUMENT)
@@ -199,8 +207,32 @@ class FurtherCases(ExpressionCase):
         self.assertEqual(value('-model.min.y + 2 * -3'), -5)
         self.assertEqual(value('round(2.5) + round(-2.5) + floor(1.5)'), 1)
         self.assertEqual(value('min(vector(1, 5, 3), vector(2, 4, 3))'), [1, 4, 3])
-        self.assertEqual(value('vector(1, 2, 3) * 2 - 1'), [1, 3, 5])
         self.assertEqual(value('near(vector(0, 0, 0), vector(0, 0, 0.1), 0.2)'), True)
+
+    def test_scalar_and_vector_arithmetic(self):
+        for symbol in ('+', '-'):
+            for left, right, expected, actual in (('model.min.x', 'model.max', 'scalar', 'vector'),
+                                                  ('model.max', 'model.min.x', 'vector', 'scalar')):
+                expression = f'{left} {symbol} {right}'
+                with self.subTest(expression=expression):
+                    with self.assertRaises(ExprFault) as checked:
+                        check(expression, DOCUMENT)
+                    self.assertEqual(checked.exception.code, 'EXPR_TYPE')
+                    self.fault(expression, 'EXPR_TYPE', expected=[expected], actual=actual,
+                               position=len(left) + 3, length=len(right))
+            for left, right in ((3, (1, 2, 3)), ((1, 2, 3), 3)):
+                with self.assertRaises(ExprFault) as runtime:
+                    arithmetic(symbol, left, right)
+                self.assertEqual(runtime.exception.code, 'EXPR_TYPE')
+
+        self.assertEqual(value('model.max.x - model.min.x'), 4.5)
+        self.close(value('model.max - model.min'), [4.5, 2, 1.4])
+        self.assertEqual(value('vector(1, 2, 3) * 2 - vector(1, 1, 1)'), [1, 3, 5])
+        self.assertEqual(value('2 * vector(1, 2, 3)'), [2, 4, 6])
+        self.assertEqual(value('vector(2, 4, 6) / 2'), [1, 2, 3])
+        self.assertEqual(value('12 / vector(2, 3, 4)'), [6, 4, 3])
+        self.assertEqual(value('2 + vector(3, 4, 0).magnitude'), 7)
+        self.assertEqual(value('vector(3, 4, 0).length == vector(3, 4, 0).magnitude'), True)
 
     def test_short_circuit_and_static_checks(self):
         self.assertEqual(value('if(false, 1 / 0, 42)'), 42)
@@ -271,7 +303,8 @@ class FurtherCases(ExpressionCase):
 
     def test_every_value_is_finite(self):
         for text in ('1e309', '1e309 > 0', 'box(-1e308, 1e308, 0, 1, 0, 1).deltaX',
-                     'vector(1.7e308, 1.7e308, 0).length', 'box(-1e308, 1e308, 0, 1, 0, 1).size'):
+                     'vector(1.7e308, 1.7e308, 0).length', 'box(-1e308, 1e308, 0, 1, 0, 1).size',
+                     'box(0, 1e200, 0, 1e200, 0, 1).volume'):
             self.fault(text, 'EXPR_NONFINITE')
         self.assertEqual(value('if(false, 1e309, 1)'), 1)
         self.assertEqual(value('true || 1e309 > 0'), True)

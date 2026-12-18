@@ -10,6 +10,9 @@ from schemaxis.core.faults import SchemaxisError
 
 
 def leaves(data):
+    """Yield the native flat index, name if present, and dataset of each leaf."""
+    from vtkmodules.vtkCommonDataModel import vtkCompositeDataSet
+
     if data.IsA('vtkCompositeDataSet'):
         iterator = data.NewIterator()
         iterator.SkipEmptyNodesOn()
@@ -19,10 +22,11 @@ def leaves(data):
         while not iterator.IsDoneWithTraversal():
             leaf = iterator.GetCurrentDataObject()
             if leaf is not None:
-                yield str(iterator.GetCurrentFlatIndex()), leaf
+                name = iterator.GetCurrentMetaData().Get(vtkCompositeDataSet.NAME()) if iterator.HasCurrentMetaData() else None
+                yield str(iterator.GetCurrentFlatIndex()), name, leaf
             iterator.GoToNextItem()
     else:
-        yield '0', data
+        yield '0', None, data
 
 
 class Worker(GraphWorker):
@@ -66,19 +70,23 @@ class Worker(GraphWorker):
                  'nativeId': str(obj.SMProxy.GetGlobalIDAsString())}
                 for identity, obj in self.active.handles.items()]
 
-    def geometry(self):
+    def geometry(self, *, port=0, skip_unsupported=False):
         from vtkmodules.vtkFiltersGeometry import vtkDataSetSurfaceFilter
         from vtkmodules.vtkFiltersCore import vtkTriangleFilter
         from vtkmodules.vtkCommonCore import vtkIdTypeArray
         objects, face_count, vertex_count = [], 0, 0
         for identity in self.prepared[3]:
             proxy = self.active.handles[identity]
-            data = self.active.backend.fetch(proxy)
+            data = self.active.backend.fetch(self.active.backend.output_port(proxy, port))
             label = self.active.backend.sm.ProxyManager().GetProxyName('sources', proxy.SMProxy) or identity
-            for block, leaf in leaves(data):
+            composite = data.IsA('vtkCompositeDataSet')
+            for block, name, leaf in leaves(data):
                 if not leaf.IsA('vtkDataSet'):
+                    if skip_unsupported:
+                        continue
                     fault('UNSUPPORTED_GEOMETRY', 'Live tessellation requires dataset leaves', node=identity,
                           nativeType=leaf.GetClassName())
+
                 surface_filter = vtkDataSetSurfaceFilter()
                 surface_filter.SetInputData(leaf)
                 surface_filter.Update()
@@ -127,8 +135,8 @@ class Worker(GraphWorker):
                         if vertex_count > MAX_VERTICES:
                             fault('LIVE_LIMIT', 'Edges exceed live vertex budget')
                         edges.append({'id': 'Edge' + str(index), 'points': points})
-                objects.append({'id': identity if not data.IsA('vtkCompositeDataSet') else identity + '/block/' + block,
-                                'node': identity, 'label': label, 'block': block,
+                objects.append({'id': identity + '/block/' + block if composite else identity,
+                                'node': identity, 'label': (name or 'Block ' + block) if composite else label, 'block': block,
                                 'faces': list(faces.values()), 'edges': edges})
         return objects
 
@@ -219,11 +227,17 @@ def inspect_resident(active, node, port=0, geometry=False):
     if args.get('geometry'):
         self.revision += 1
         self.active, self.prepared = active, (master, active.selection, None, [args['node']])
-        try: geometry = {'objects': self.geometry(), 'units': 'native', 'revision': self.revision,
-                         'faceIds': 'revision-scoped', 'documentDigest': digest(args['document']),
-                         'observations': dict(active.observations)}
+        try:
+            objects = [item for item in self.geometry(port=port, skip_unsupported=True) if item['faces'] or item['edges']]
+            if not objects:
+                code = 'EMPTY_GEOMETRY' if not info.GetNumberOfCells() else 'UNSUPPORTED_GEOMETRY'
+                fault(code, 'This result has no displayable faces or edges', node=node,
+                      nativeType=info.GetDataClassName())
+            geometry = {'objects': objects, 'units': 'native', 'revision': self.revision,
+                        'faceIds': 'revision-scoped', 'documentDigest': digest(args['document']),
+                        'observations': dict(active.observations)}
         except SchemaxisError as error:
-            if error.fault.code != 'LIVE_LIMIT':
+            if error.fault.code not in ('LIVE_LIMIT', 'EMPTY_GEOMETRY', 'UNSUPPORTED_GEOMETRY'):
                 raise
             geometry_unavailable = {'code': error.fault.code, 'message': error.fault.message}
         finally: self.active = self.prepared = None
@@ -234,10 +248,6 @@ def inspect_resident(active, node, port=0, geometry=False):
         if native in properties:
             names[key] = list(getattr(source, native).Available)
     if 'TimestepValues' in properties: names['availableTimes'] = list(source.TimestepValues)
-    from .reader_choices import available_choices
-    choices = available_choices(master.declarations[master.nodes[node]['filter']], source, properties)
-    if choices:
-        names['readerChoices'] = choices
     # Dataset metadata only: no Fetch or transfer of array tuples to Studio.
     fields = {}
     for association, arrays in (('POINTS', proxy.PointData), ('CELLS', proxy.CellData)):

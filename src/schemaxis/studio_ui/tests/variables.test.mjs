@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {entries, scopes, reference, saveEntry, removeEntry, preview} from '../windows/variables/model.mjs';
+import {entries, scopes, reference, saveEntry, removeEntry, preview, valueCandidates} from '../windows/variables/model.mjs';
+import {bindVariables} from '../windows/variables/editor.mjs';
 
 const root = () => ({version: 'schemaxis.workflow-design/2', workflow: {version: 'schemaxis.workflow/1',
   dimensions: {distance: 10}, operations: [
@@ -13,6 +14,22 @@ test('scope-aware references distinguish shared and operation-local names', () =
   assert.deepEqual(reference(local, b), {$document: '/dimensions/distance', operation: 'a'});
   assert.equal(preview(document, reference(shared, b), b), 10);
   assert.equal(preview(document, reference(local, a), a), 2);
+});
+
+test('fill expression tools qualify shared and local values for the marked operation', async () => {
+  const document = root(), options = {};
+  const editor = {setOption: (name, value) => { options[name] = value; }};
+  const ctx = {api: {post: async () => ({})}};
+  bindVariables(ctx, editor, {snapshot: async () => ({root: document})});
+  const catalogue = await options.getExpressionCatalogue('/workflow/operations/0/document/nodes/0/options/length');
+  assert.deepEqual(catalogue.variables.map(entry => entry.expression), ['workflow.dimensions.distance', 'dimensions.distance']);
+});
+
+test('a box with expression-defined corners remains a value candidate', () => {
+  const document = root();
+  document.workflow.definitions = {region: {min: {$expr: 'vector(0, 0, 0)'}, max: [1, 2, 3]}};
+  assert.deepEqual(valueCandidates(document).filter(entry => entry.group === 'definitions').map(entry => entry.name),
+    ['region', 'region.max', 'region.max.x', 'region.max.y', 'region.max.z']);
 });
 
 test('creation is immutable, rejects collisions, and declares parameters before operations', () => {

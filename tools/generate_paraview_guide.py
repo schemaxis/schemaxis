@@ -76,6 +76,14 @@ def example(s):
   x=s.get('minimum',1)
   return x+1 if s.get('exclusiveMinimum') else x
  return None
+def option_example(op, keys, spec):
+ # Required field selectors have useful reviewed examples with a mesh location and a variable name.
+ if (spec.get('required') and spec.get('minItems') == spec.get('maxItems') == 2
+     and spec.get('items', {}).get('type') == 'string'):
+  record = field_help(S['$defs'].get('options-'+op, {}), '/$defs/options-'+op, keys)
+  if record.get('status') == 'reviewed' and record.get('examples'):
+   return record['examples'][0]
+ return example(spec)
 def table(specs):
  lines=['| Key | Syntax / constraints | Default / requirement |','| --- | --- | --- |']
  for k,s in specs.items():lines.append(f'| `{k}` | `{esc(j({a:b for a,b in s.items() if a not in ("default","required")}))}` | '+ ('required' if s.get('required') else '`'+esc(j(s['default']))+'`' if 'default'in s else 'omitted')+' |')
@@ -94,7 +102,7 @@ def options(bindings,prefix='',op=None,keys=()):
   constraint={a:v for a,v in s.items() if a not in ('default','required')}
   if b.get('proxyChoices'):constraint={'type':'typed proxy','choices':list(b['proxyChoices'])}
   default='required' if s.get('required') else j(s['default']) if 'default'in s else 'native initialisation / omitted'
-  lines.append(f'| `{prefix+k}` | {esc(desc)} | `{esc(j(constraint))}` | `{esc(default)}` | `{esc(j(example(s)))}` |')
+  lines.append(f'| `{prefix+k}` | {esc(desc)} | `{esc(j(constraint))}` | `{esc(default)}` | `{esc(j(option_example(op, [*keys,k], s)))}` |')
  for k,b in bindings.items():
   for typ,ch in b.get('proxyChoices',{}).items():
    lines+=['',f'### Nested `{prefix+k}` → `{typ}`\n',f'Syntax: `{{"type":{j(typ)},"options":{{...}}}}`. Native identity: `{ch.get("identity")}`. Omitted nested options retain native values on subsequent visits.\n']
@@ -116,7 +124,7 @@ for n,d in sorted(C.items()):
  p+=['\n### Options\n',*options(d['options'],'',n)]
  for k,label in [('checks','Cross-option checks'),('requires','Conditional requirements'),('commands','onVisit commands'),('publication','Output publication contract'),('execution','Execution contract'),('coverage','Coverage and unbound native properties')]:
   if d.get(k):p += ['\n'+label+':\n','```json',json.dumps(d[k],indent=2),'```']
- opts={k:example(b['value']) for k,b in d['options'].items() if b['value'].get('required')}
+ opts={k:option_example(n, [k], b['value']) for k,b in d['options'].items() if b['value'].get('required')}
  if d.get('role')=='writer':
   ex={'id':'exportResult','node':'DATA_NODE','writer':n}
   if d.get('publication',{}).get('losses'):ex['acceptLosses']=d['publication']['losses']

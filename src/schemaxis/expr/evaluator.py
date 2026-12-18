@@ -3,10 +3,10 @@ import math
 import operator
 
 from . import boxes, syntax
-from .checker import CONSTANTS, Checked, check
+from .checker import ADDITIVE_OPERATORS, CONSTANTS, VECTOR_COMPONENTS, Checked, check
 from .faults import ExprFault
-from .functions import CONDITIONAL, Builtin, domain
-from .values import BOX, JSON, NAMESPACE, UNKNOWN, VECTOR, Box, coerce, ensure_finite, to_json
+from .functions import CONDITIONAL, Builtin, domain, magnitude
+from .values import JSON, NAMESPACE, SCALAR, UNKNOWN, VECTOR, coerce, ensure_finite, to_json
 
 ORDERING = {'<': operator.lt, '<=': operator.le, '>': operator.gt, '>=': operator.ge}
 ARITHMETIC = {'+': operator.add, '-': operator.sub, '*': operator.mul}
@@ -28,10 +28,15 @@ def scalar_arithmetic(symbol, a, b):
 
 
 def arithmetic(symbol, a, b):
-    if not isinstance(a, tuple) and not isinstance(b, tuple):
+    a_vector, b_vector = isinstance(a, tuple), isinstance(b, tuple)
+    if not a_vector and not b_vector:
         return scalar_arithmetic(symbol, a, b)
-    left = a if isinstance(a, tuple) else (a, a, a)
-    right = b if isinstance(b, tuple) else (b, b, b)
+    if symbol in ADDITIVE_OPERATORS and a_vector != b_vector:
+        expected, actual = (VECTOR, SCALAR) if a_vector else (SCALAR, VECTOR)
+        raise ExprFault('EXPR_TYPE', f'{symbol} expects {expected}, found {actual}',
+                        operator=symbol, expected=[expected], actual=actual)
+    left = a if a_vector else (a, a, a)
+    right = b if b_vector else (b, b, b)
     return tuple(scalar_arithmetic(symbol, x, y) for x, y in zip(left, right))
 
 
@@ -102,7 +107,9 @@ class Evaluator:
         if kind in (JSON, UNKNOWN):
             return self.pick(node, target, node.key)
         if kind == VECTOR:
-            return math.hypot(*target) if node.key == 'length' else target['xyz'.index(node.key)]
+            if node.key in VECTOR_COMPONENTS:
+                return target[VECTOR_COMPONENTS[node.key]]
+            return magnitude(target)
         return self.box_property(node, target)
 
     def box_property(self, node, box):
@@ -120,6 +127,8 @@ class Evaluator:
             return boxes.size(box)
         if key == 'span':
             return boxes.span(box)
+        if key == 'volume':
+            return boxes.volume(box)
         return boxes.size(box)[('deltaX', 'deltaY', 'deltaZ').index(key)]
 
     def index(self, node):

@@ -57,6 +57,27 @@ Syntax diagnostics include line, column and code-point offset; semantic diagnost
 retain the adaptor's structured fault location. Native geometry remains stale after
 any authored edit or history travel, including undo to an earlier equal document.
 
+## Sweep a line across a bounding box
+
+In **Variables & expressions**, choose **Create sweep…**. On the minimum-X face
+of the box, define the two endpoints of the line as follows. Choose the saved
+corner variables and count from the field suggestions.
+
+| Name | Start | End | Count | Sync group |
+| --- | --- | --- | --- | --- |
+| bottomSweep | bottom-left corner | bottom-right corner | streakResolution_horizontal | frontLine |
+| topSweep | top-left corner | top-right corner | streakResolution_horizontal | frontLine |
+
+Enter the group name for the first sweep, then select it for the second. Leave
+the group empty for an independent sweep. Linear sweeps are saved as reusable
+expressions. **Edit** reopens their start, end, count and sync group. The count
+must be known during planning. Both endpoints can depend on observed bounds.
+
+Use **Value or expression** beside **Point 1 (start)** and **Point 2 (end)** to
+bind the saved sweeps. Make the line visible, or use it as the seed of a visible
+tracer. At each visit the endpoints have the same Y and keep their respective
+heights. Live Data can preview the coordinates once the source bounds are available.
+
 ## Agent authoring
 
 Launch `schemaxis agent --workspace evidence/my-agent` as described in the
@@ -140,6 +161,82 @@ Old session files remain readable; source is generated for legacy records until
 the next edit. Invalid source, diagnostics and history live in the same checksummed
 session file and survive restart. This is a trusted local editing service with
 explicit paths, not an OS file-access sandbox.
+
+Authored text may use any Unicode characters, including accented letters and
+characters such as emoji outside the Basic Multilingual Plane, written directly or
+as one escape (`\U0001F600` in YAML, or a paired `😀` escape in JSON, which
+reads as one character). Text that parses to UTF-16 surrogate code points, such as
+the YAML escape pair `"😀"` or a lone `\uD800`, cannot be stored
+exactly. In source it becomes a kept draft with an `UNSUPPORTED_TEXT` diagnostic
+naming the value, or the object whose key holds it. Undo, redo and reopen keep that
+draft, but writing or saving it is refused with `UNSUPPORTED_TEXT` before any file
+is touched, until the text is corrected. Property, patch, typed and batch edits
+carrying such text, and source text that is not UTF-8, are refused with the same
+code and publish nothing. Nothing is rewritten or replaced automatically.
+
+## Stable history identity, typed edits and batches
+
+Each authored snapshot of a Console session carries a core-minted history
+vertex: `id`, `parent`, `branch`, `group` (one Undo group per publication) and
+the publication `revision`. Undo and Redo restore the same vertex while the
+document revision keeps increasing. Equal text never grants identity: an edit
+after Undo starts a new branch and retires the discarded Redo vertices. Retired
+detail is bounded (64 entries); its eviction never proves that a vertex or token
+did not exist. `status()` and `draft()` report a compact `history` block.
+
+`edit_typed(ops, document_id, expected_revision, base_vertex, operation=None,
+ack=None)` publishes closed node edits recomputed from the exact base vertex:
+`setOption`, `removeOption`, `setInput`, `removeInput`, `addNode` (optionally
+`batch`) and `removeNode`. A node reference is `{"id": NAME}` or
+`{"member": UUID}`. Option and input names, including nested names such as `id`
+or `filter`, are ordinary keys; node `id`/`filter` and other root fields change
+only through the checked `rename` or a raw edit. Workflow and design documents
+are edited through one explicit `operation`; a missing operation never falls
+back to the primary document. The Console `add`, `set ID OPTION`, `set document
+FIELD` and `remove` commands record the same typed provenance when the adaptor
+hook changes only unprotected document fields; otherwise they publish an
+explicit raw `hook` edge. Hook failures and budget refusals propagate unchanged.
+
+`create_batch(nodes, document_id, expected_revision, base_vertex, operation=None,
+starting_value=None, ack=None)` explicitly groups 1..64 existing nodes with one
+filter. It is a metadata-only publication: source bytes, selection and resident
+native ownership stay exactly as they were. The default starting value is the
+first listed node without its `id`, copied literally. Batch and member UUIDs are
+always minted by the core. Typed edits keep members of the nodes they witness;
+removal marks a member absent, and a later node with the same name never rejoins.
+A checked rename moves members of its scope. Raw source, patch, open or document
+replacement, including identical text, ends all batches; Undo restores the exact
+earlier registry.
+
+`ack` is an opaque correlation token (1..64 characters `A-Z a-z 0-9 . _ : -`),
+not identity or permission. Reusing a retained token refuses with
+`HISTORY_ACK_REUSED` and replays nothing. `history_ack(document_id, ack)` is a
+read-only lookup reporting `retained` (with vertex and revisions), `retired` or
+`unknown`. Stale `base_vertex` refuses with `STALE_HISTORY_VERTEX`.
+
+History metadata is limited to 16 MiB per document and 32 MiB per workspace,
+counted across all retained snapshots including identity evidence. Every new
+publication, document creation and duplication checks the budget before copying
+state and refuses with `HISTORY_METADATA_LIMIT` without changing files or native
+state; write the source and open it as a new document to continue. Legacy undo is
+never truncated. Older sessions receive provisional identities when opened; they
+become durable with the next installed commit. A legacy history too large to
+migrate keeps its previous behaviour and refuses identity-aware operations with
+`HISTORY_IDENTITY_UNAVAILABLE`; so does a legacy history whose saved source or
+identity evidence does not parse to exactly its saved document. Legacy migration
+admits every projected vertex under the same per-vertex, document and workspace
+limits recovery applies (for example, a rename inside an operation whose name
+would make the history edge exceed 16 KiB keeps the legacy history without
+identities) before minting any identity, and without copying the retained history. Recovery replays every
+typed, identity and batch edge from its retained evidence and refuses inconsistent
+metadata. Comparisons use exact canonical JSON: `false`, `0` and `0.0` are
+different values, and every published source must parse to exactly its document.
+Structured YAML edits therefore replace a scalar whose type changes (for example
+`1.0` to `1`) while keeping surrounding comments and quotes. Metadata budgets are
+measured as canonical bytes without first encoding or expanding oversized input. This is
+semantic replay validation, not authentication against a consistent rewrite of
+every trusted origin. Policy changes are described in the
+[identity transaction contract](identity-authoring.md#continuity-barriers).
 
 ## HTTP surface and verification
 

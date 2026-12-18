@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.core.replay import ReplayScript, ReplayStatus
@@ -71,6 +73,21 @@ class SubmissionTests(unittest.TestCase):
             broken("print(1)\n")
         self.assertEqual(caught.exception.fault.code, "INTERPRETER_UNUSABLE")
 
+    def test_probe_keeps_mpi_initialization_error_before_the_generic_abort(self) -> None:
+        stderr = ('---\nA call to mkdir was unable to create the desired directory:\n\n'
+                  'Directory: /tmp/ompi/pid.123\nError: No space left on device\n---\n'
+                  + 'Verbose MPI diagnostic for initialization\n' * 150
+                  + 'Local abort before MPI_INIT completed\n')
+        with patch('schemaxis.core.runners.subprocess.run', return_value=CompletedProcess([], 1, '', stderr)):
+            with self.assertRaises(SchemaxisError) as caught:
+                Interpreter('pvbatch', '/opt/paraview/bin/pvbatch').probe()
+        fault = caught.exception.fault
+        self.assertEqual(fault.code, 'INTERPRETER_UNUSABLE')
+        self.assertIn('No space left on device', fault.message)
+        self.assertIn('Local abort before MPI_INIT', fault.message)
+        self.assertIn('No space left on device', fault.observed['output'])
+        self.assertLess(len(fault.observed['output']), len(stderr))
+
     def test_the_environment_may_be_extended(self) -> None:
         report = self.runner(environment={"SCHEMAXIS_TEST_MARKER": "present"})(
             "import os\nprint(os.environ['SCHEMAXIS_TEST_MARKER'])\n"
@@ -81,6 +98,47 @@ class SubmissionTests(unittest.TestCase):
         import json
         envelope = self.runner()("print('x')\n").to_dict()
         self.assertEqual(json.loads(json.dumps(envelope)), envelope)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux loader paths')
+class NativeLibraryTests(unittest.TestCase):
+    def test_isolated_launcher_keeps_legacy_evidence_and_passes_only_the_configured_path(self):
+        from schemaxis.adaptors.graphviz.adaptor import launcher
+        from schemaxis.configuration import library_context, native_provider
+        from schemaxis.native_command import execute, matches_isolated_launcher, write_isolated_launcher
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            library = directory / 'local libraries'
+            library.mkdir()
+            command = [sys.executable, '-c', 'import os; print(os.getenv("LD_LIBRARY_PATH"), os.getenv("HOST_ONLY"))']
+            args = (directory, 'version', command)
+            old = launcher(*args)
+            path = directory / 'launcher.py'
+            with (patch.dict(os.environ, {'LD_LIBRARY_PATH': '/inherited', 'HOST_ONLY': 'parent'}),
+                  library_context({'graphviz': {'libraryDirectories': [str(library)]}})):
+                with native_provider('graphviz'):
+                    write_isolated_launcher(path, launcher, *args)
+                    current = path.read_text()
+                    self.assertNotEqual(old, current)
+                    self.assertNotIn(str(library), current)
+                    isolated = execute([sys.executable, str(path)], directory, 'configured', 10, isolated=True)
+                    self.assertEqual(isolated.stdout.strip(), f'{library} None')
+                    direct = execute(command, directory, 'direct', 10)
+                    self.assertEqual(direct.stdout.strip(), f'{library}:/inherited parent')
+                    replay = Path(direct.script_path).read_text()
+                with native_provider('sqlite'):
+                    direct = execute(command, directory, 'unrelated', 10)
+                    self.assertEqual(direct.stdout.strip(), '/inherited parent')
+                    self.assertEqual(Path(direct.script_path).read_text(), replay)
+                    write_isolated_launcher(path, launcher, *args)
+                    self.assertEqual(path.read_text(), old)
+                    isolated = execute([sys.executable, str(path)], directory, 'legacy', 10, isolated=True)
+                    self.assertEqual(isolated.stdout.strip(), 'None None')
+                self.assertEqual(os.environ['LD_LIBRARY_PATH'], '/inherited')
+            self.assertTrue(matches_isolated_launcher(old, launcher, *args))
+            self.assertTrue(matches_isolated_launcher(current, launcher, *args))
+            self.assertFalse(matches_isolated_launcher(current + '\n', launcher, *args))
 
 
 class ReplayIntegrationTests(unittest.TestCase):

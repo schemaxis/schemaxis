@@ -59,7 +59,7 @@ function summaryPanel(model, actions) {
         + `${JSON.stringify(warning.to)}`)))))
       : h('div', {class: 'dz-calm'}, icon('check'), projection.nodes.length ? 'No data mismatches declared.'
         : 'Nothing to validate yet.')),
-    section('Deliver',
+    model.writable() ? section('Deliver',
       h('div', {class: 'dz-button-column'},
         h('button', {class: 'button primary', disabled: !projection.compilationAvailable,
           title: compileReason || 'Compile to an ordinary workflow document', onClick: actions.compile},
@@ -68,10 +68,10 @@ function summaryPanel(model, actions) {
           title: (!projection.templateExportAvailable && compileReason)
           || 'Write a template bundle for the Case Runner', onClick: actions.exportTemplate},
         icon('folder'), 'Export template…')),
-      compileReason ? h('p', {class: 'hint'}, compileReason) : null),
+      compileReason ? h('p', {class: 'hint'}, compileReason) : null) : null,
     section('Tips', h('ul', {class: 'dz-tips'},
-      h('li', {}, 'Drag from an output port to an input port to connect.'),
-      h('li', {}, 'Shift-drag selects several operations; Delete removes them.'),
+      model.writable() ? h('li', {}, 'Drag from an output port to an input port to connect.') : null,
+      h('li', {}, model.writable() ? 'Shift-drag selects several operations; Delete removes them.' : 'Shift-drag selects several operations.'),
       h('li', {}, 'Drag the background, or hold Space, to pan. F fits the view.'))));
 }
 
@@ -106,7 +106,7 @@ function edgePanel(model, actions, edge) {
       h('dd', {class: typeof value === 'string' && value.startsWith('/') ? 'mono' : ''}, String(value))]))),
     loops.length ? h('button', {class: 'button', onClick: () => model.select({kind: 'loop', id: loops[0].id})},
       icon('loop'), 'Loop settings') : null,
-    base ? h('p', {class: 'dz-calm'}, icon('info'), 'Authored references are part of an operation document and '
+    !model.writable() ? null : base ? h('p', {class: 'dz-calm'}, icon('info'), 'Authored references are part of an operation document and '
       + 'are not removable here. Edit them in the Source tab or the Adaptor Workbench.')
       : h('button', {class: 'button danger', onClick: () => actions.disconnect(edge.id)}, icon('close'),
         'Remove connection'));
@@ -132,7 +132,7 @@ export function createInspector(ctx, model, actions) {
         h('div', {class: 'dz-inspector-title'}, h('div', {class: 'dz-inspector-icon'}, icon('layers')),
           h('div', {}, h('h3', {}, `${selection.ids.length} operations`), h('div', {class: 'subtitle'},
             selection.ids.join(', ')))),
-        h('button', {class: 'button danger', onClick: () => actions.removeOperations(selection.ids)},
+        h('button', {class: 'button danger', hidden: !model.writable(), onClick: () => actions.removeOperations(selection.ids)},
           icon('close'), 'Remove selected'));
     } else if (selection && selection.kind === 'edge') {
       body = edgePanel(model, actions, model.edge(selection.id));
@@ -145,7 +145,7 @@ export function createInspector(ctx, model, actions) {
   };
   const unsubscribe = model.store.subscribe((state, previous) => {
     if (state.projection !== previous.projection || state.selection !== previous.selection
-      || state.fault !== previous.fault || state.name !== previous.name) {
+      || state.fault !== previous.fault || state.name !== previous.name || state.readOnly !== previous.readOnly) {
       render();
     }
   });

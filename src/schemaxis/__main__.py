@@ -223,6 +223,8 @@ def build_parser():
     target.add_argument('--section', choices=('camera', 'series', 'workflow', 'execution', 'operation-execution', 'composition', 'analytic', *[k for item in ADAPTORS.values() for k in item.get('sections', {})]))
     target.add_argument('--all', dest='schema_all', action='store_true', help='standalone umbrella for all registered versions; authored unless --expanded')
     target.add_argument('--expand', metavar='INPUT', help='emit composition/inline/analytic-expanded pipeline JSON for schema checking')
+    triage = commands.add_parser('triage', help='classify saved inputs, workflow templates and case parameters')
+    triage.add_argument('paths', nargs='+', type=Path, metavar='PATH')
     commands.add_parser('discover', help='list provider contracts without starting applications')
     assessments = commands.add_parser('assessments', help='query scoped subjective adaptor breadth and abstraction estimates')
     assessments.add_argument('--app', action='append', choices=tuple(ADAPTORS), help='select registered providers; default is the installed inventory')
@@ -328,6 +330,8 @@ def build_parser():
     console.add_argument('--executable', help='provider executable or installation root')
     console.add_argument('--workspace', type=Path, default=Path('.schemaxis'))
     console.add_argument('--web', action='store_true', help='serve Schemaxis Studio, the local graphical interface')
+    console.add_argument('--open', type=Path, metavar='PATH', help='open a classified file or template folder in Studio')
+    console.add_argument('--read-only', action='store_true', help='open the specified file for inspection')
     console.add_argument('--port', type=int, default=0, help='loopback viewer port (default: automatically selected)')
     console.add_argument('--command', dest='console_commands', action='append', help='execute a command and exit; may be repeated')
     for command in ('plan', 'run', 'inspect'):
@@ -589,6 +593,9 @@ def main():
             fail('INVALID_DOCUMENT', 'case JSON exceeds supported nesting depth', '$.case')
         result = prepare_template(args.filename, values, planning=args.template_action == 'plan')
         return result['document'] if getattr(args, 'document_only', False) else result
+    if args.command == 'triage':
+        from .document_triage import triage
+        return triage(args.paths)
     if args.command == 'functions':
         from .functions import FUNCTIONS
         return FUNCTIONS.describe()
@@ -597,6 +604,9 @@ def main():
         return palette()
     if args.command in ('console', 'schemaxis'):
         from .console import AdaptorConsoleSession, ConsoleSession, run_console
+        from .errors import fail
+        if (args.open is not None and not args.web) or (args.read_only and args.open is None):
+            fail('INVALID_REQUEST', 'Use --web --open PATH to open a file, with optional --read-only')
         executable = args.executable or getattr(args, args.provider, None)
         session = AdaptorConsoleSession(args.workspace, provider=args.provider, executable=executable)
         try:
@@ -606,7 +616,7 @@ def main():
                     print(json.dumps({'ok': True, 'result': result}, indent=2))
             if args.web:
                 from .studio_server import serve
-                return serve(session, args.port)
+                return serve(session, args.port, open_path=args.open, read_only=args.read_only)
             if not args.console_commands:
                 run_console(session)
             return session.status()

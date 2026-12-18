@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from schemaxis.errors import fail
+from schemaxis.configuration import native_environment
 
 
 def run(directory, executable, stage, *, timeout=120, family='mechanism'):
@@ -33,7 +34,7 @@ def run(directory, executable, stage, *, timeout=120, family='mechanism'):
     read,write=os.pipe();server=None;process=None
     with tempfile.TemporaryDirectory(prefix='schemaxis-freecad-gui-') as temporary:
         settings=Path(temporary)
-        environment=dict(os.environ,OMP_NUM_THREADS='1',LIBGL_ALWAYS_SOFTWARE='1',PYTHONDONTWRITEBYTECODE='1',QT_QPA_PLATFORM='xcb')
+        environment=dict(native_environment('freecad'),OMP_NUM_THREADS='1',LIBGL_ALWAYS_SOFTWARE='1',PYTHONDONTWRITEBYTECODE='1',QT_QPA_PLATFORM='xcb')
         for key in ('PYTHONHOME','PYTHONPATH','QT_PLUGIN_PATH','QT_QPA_PLATFORM_PLUGIN_PATH','LD_PRELOAD',
                     'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','DBUS_SESSION_BUS_ADDRESS','DBUS_SESSION_BUS_PID','SESSION_MANAGER'):
             environment.pop(key,None)

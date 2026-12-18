@@ -20,7 +20,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.sqlite/1'
 LIMIT = 8*1024*1024
@@ -285,7 +287,7 @@ def stage_inputs(stage,p):
     return ['query.sql','summary.sqlite'] if stage=='query' else []
 
 
-def launcher(directory,stage,command,p):
+def launcher(directory,stage,command,p, *, library_aware=False):
     sql=directory/('import.sql' if stage=='import' else 'query.sql')
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'+f'command={command!r}\npaths={[str(directory/n) for n in stage_inputs(stage,p)]!r}\nbindings={{}}\n'
         +'resource.setrlimit(resource.RLIMIT_AS,(536870912,536870912))\nresource.setrlimit(resource.RLIMIT_FSIZE,(16777216,16777216))\nresource.setrlimit(resource.RLIMIT_CPU,(30,30))\n'
@@ -294,7 +296,8 @@ def launcher(directory,stage,command,p):
         +'    bindings[name]=hashlib.sha256(data).hexdigest()\n'
         +f'Path({str(directory/(stage+"-inputs.json"))!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
         +(f'fd=os.open({str(sql)!r},os.O_RDONLY|os.O_NOFOLLOW)\nos.dup2(fd,0)\nos.close(fd)\n' if stage!='version' else '')
-        +'os.execve(command[0],command,{"LANG":"C","HOME":str(Path.cwd()),"SQLITE_HISTORY":"/dev/null"})\n')
+        +'os.execve(command[0],command,' + isolated_environment_source('{"LANG":"C","HOME":str(Path.cwd()),"SQLITE_HISTORY":"/dev/null"}', library_aware=library_aware)
+        + ')\n')
 
 
 def artifacts(directory):
@@ -326,8 +329,9 @@ def run(document,directory,*,executable=None,timeout=300):
         atomic_json(directory/'captures.json',captures);data=captured(directory,p);expected=oracle(p,data)
         (directory/'schema.sql').write_text(ddl(p));(directory/'import.sql').write_text(import_sql(p,data));(directory/'query.sql').write_text('PRAGMA trusted_schema=OFF;\n'+select(p))
         for stage,command in commands(str(executable),directory).items():
-            path=directory/(stage+'-launcher.py');path.write_text(launcher(directory,stage,command,p))
-            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory),'SQLITE_HISTORY':'/dev/null'})
+            path=directory/(stage+'-launcher.py')
+            write_isolated_launcher(path, launcher, directory, stage, command, p)
+            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory),'SQLITE_HISTORY':'/dev/null'}, isolated=True)
             if stage=='version':
                 runtime=bounded(directory/'version.stdout').decode().strip()
                 if not re.fullmatch(r'3\.54\.1 [0-9 :\-]+ [0-9a-f]{64} \(64-bit\)',runtime):fail('UNSUPPORTED_NATIVE_VERSION','select SQLite 3.54.1 x64 CLI; requalify other releases before importing data')
@@ -369,7 +373,7 @@ def verify(directory,require_result=True):
         for stage,command in commands(executable,directory).items():
             submission=read(directory,stage+'-submission.json');interpreter=submission.get('interpreter',{}).get('executable');path=directory/(stage+'-launcher.py')
             if not isinstance(interpreter,str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand')!=[interpreter,str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode']!=0:fail('VERIFICATION_FAILED','native command/completion differs',stage)
-            if bounded(path).decode()!=launcher(directory,stage,command,p):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command, p):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
             if read(directory,stage+'-inputs.json')!={str(directory/n):digest(directory,n) for n in stage_inputs(stage,p)}:fail('VERIFICATION_FAILED','native inputs differ',stage)
         runtime=bounded(directory/'version.stdout').decode().strip()
         if not re.fullmatch(r'3\.54\.1 [0-9 :\-]+ [0-9a-f]{64} \(64-bit\)',runtime) or receipt['runtime']!=runtime:fail('VERIFICATION_FAILED','native SQLite runtime identity differs')

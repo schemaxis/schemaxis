@@ -6,6 +6,9 @@ import {
   basis, dot, elementPoint, length, pickGeometry, prepareGeometry, projectPoint, rayTriangle, sameRevision,
   screenRay, trianglePoints, WALK_NEAR,
 } from '../viewers/geometry.mjs';
+import {createCamera, fitCamera, orbitCamera, reframeCamera, rollCamera, viewParameters} from '../viewers/camera.mjs';
+
+import {drawParameters, objectBounds, pickAt} from '../viewers/viewer3d-scene.mjs';
 
 const data = {revision: 7, objects: [{id: 'body', label: 'Body', faces: [
   {id: 'front', vertices: [[-1, -1, 1], [1, -1, 1], [0, 1, 1]], triangles: [[0, 1, 2]]},
@@ -13,6 +16,26 @@ const data = {revision: 7, objects: [{id: 'body', label: 'Body', faces: [
 ]}]};
 
 const distance = (a, b) => length(a.map((v, i) => v - b[i]));
+
+test('whole-object highlight ranges separate identically named parts', () => {
+  const first = {...data.objects[0], edges: [{id: 'edge', points: [[0, 0, 0], [0, 1, 0]]}]};
+  const second = {...first, id: 'other'};
+  const mesh = prepareGeometry({revision: 1, objects: [first, second]});
+  assert.deepEqual(mesh.objectRanges.get('body'), {faces: [-0.25, 1.25], lines: [3.75, 4.25]});
+  assert.deepEqual(mesh.objectRanges.get('other'), {faces: [1.75, 3.25], lines: [4.75, 5.25]});
+});
+
+test('a moving Slice keeps the same world-space camera and zoom', () => {
+  const first = {centre: [6, 0, 0], radius: 4};
+  const second = {centre: [8, 0, 0], radius: 2};
+  const camera = {...createCamera(), yaw: 1, pitch: -0.5, target: [0.5, 0, 0], scale: 1};
+  const moved = reframeCamera(camera, first, second);
+  assert.deepEqual(moved.target, [0, 0, 0]);
+  assert.equal(moved.scale, 2);
+  assert.equal(moved.yaw, 1);
+  assert.equal(moved.pitch, -0.5);
+  assert.deepEqual(reframeCamera(moved, second, first), camera);
+});
 
 test('ray tests are double-sided, include boundaries and reject misses / behind the eye', () => {
   const a = [-1, -1, 0];
@@ -221,4 +244,30 @@ test('element points lie on the retained element and respect the section plane',
   const vertex = mesh.vertices[0];
   assert.equal(elementPoint(mesh, vertex, 0, 0), null);
   assert.deepEqual(elementPoint(mesh, vertex, 0, 0, -1).map((v) => Math.round(v * 1e9) / 1e9), [1, 1, 1]);
+});
+
+test('rolled render, projection and picking share a basis; the actual pivot stays centred during orbit', () => {
+  const mesh = prepareGeometry(data), section = {axis: -1, cut: 0, side: 1};
+  for (const projection of ['orthographic', 'perspective']) {
+    const camera = rollCamera({...createCamera(), projection, pitch: Math.PI / 2}, 0.73);
+    const view = viewParameters(camera, 1.3);
+    const point = [0.2, -0.2, 1].map((v, i) => (v - mesh.centre[i]) / mesh.radius);
+    const projected = projectPoint(point, view), drawn = drawParameters(camera, 1.3);
+    assert.deepEqual(drawn.up, basis(view.yaw, view.pitch, view.roll).up);
+    const hit = pickAt(mesh, camera, section, projected.nx, projected.ny, 1.3, 450, true);
+    assert.equal(hit.element.id, 'front');
+    assert.ok(distance(hit.localPoint, point) < 1e-9);
+    const orbit = orbitCamera({...camera, target: hit.localPoint}, 0.31, -0.57);
+    const pivot = projectPoint(hit.localPoint, viewParameters(orbit, 1.3));
+    assert.ok(Math.hypot(pivot.nx, pivot.ny) < 1e-12);
+    assert.equal(pickAt(mesh, camera, section, -5, 7, 1.3, 450, true), null);
+    const bounds = objectBounds(mesh, 'body');
+    assert.deepEqual(bounds, mesh.bounds);
+    const fit = viewParameters(fitCamera(orbit, 0.6, bounds), 0.6);
+    for (let i = 0; i < 8; i++) {
+      const corner = bounds.minimum.map((v, k) => i & (1 << k) ? bounds.maximum[k] : v);
+      const pixel = projectPoint(corner, fit);
+      assert.ok(pixel.visible && Math.max(Math.abs(pixel.nx), Math.abs(pixel.ny)) <= 1);
+    }
+  }
 });

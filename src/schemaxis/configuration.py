@@ -6,10 +6,74 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sys
 from .errors import fail
 
 LOCAL_CONFIG = '.schemaxis.local.json'
 _runtime_locations = ContextVar('schemaxis_runtime_locations', default=None)
+_runtime_libraries = ContextVar('schemaxis_runtime_libraries', default={})
+_native_provider = ContextVar('schemaxis_native_provider', default=None)
+
+
+def supports_library_directories(adaptor):
+    """Whether this adaptor supports extra library directories on this host."""
+    return sys.platform.startswith('linux') and adaptor.get(
+        'linuxLibraryDirectories', adaptor.get('source', 'builtin') == 'builtin') is True
+
+
+def validate_library_directories(value):
+    """Validate the local user's ordered Linux loader search paths."""
+    if not isinstance(value, list):
+        fail('INVALID_CONFIGURATION', 'provide a list of library directories', 'libraryDirectories')
+    result = []
+    for index, directory in enumerate(value):
+        field = f'libraryDirectories[{index}]'
+        if not isinstance(directory, str) or any(char in directory for char in ':;\0\r\n$'):
+            fail('INVALID_CONFIGURATION', 'provide a directory path without loader separators or substitutions', field)
+        path = Path(directory)
+        if not path.is_absolute() or not path.is_dir():
+            fail('INVALID_CONFIGURATION', 'provide an absolute path to an existing library directory', field)
+        if str(path) not in result:
+            result.append(str(path))
+    return result
+
+
+@contextmanager
+def library_context(configurations):
+    """Scope library directories to a native job from trusted workspace configuration."""
+    libraries = {name: tuple(value['libraryDirectories']) for name, value in configurations.items()
+                 if value.get('libraryDirectories')}
+    token = _runtime_libraries.set(libraries)
+    try:
+        yield
+    finally:
+        _runtime_libraries.reset(token)
+
+
+@contextmanager
+def native_provider(provider):
+    """Identify the adaptor whose native command is being dispatched."""
+    token = _native_provider.set(provider)
+    try:
+        yield
+    finally:
+        _native_provider.reset(token)
+
+
+def library_directories(provider=None):
+    """Return the selected application's directories in loader search order."""
+    name = _native_provider.get() if provider is None else provider
+    return _runtime_libraries.get().get(name, ()) if sys.platform.startswith('linux') else ()
+
+
+def native_environment(provider=None, *, overrides=None):
+    """Copy the host environment and prepend configured paths for this child only."""
+    environment = dict(os.environ, **(overrides or {}))
+    directories = library_directories(provider)
+    if directories:
+        inherited = environment.get('LD_LIBRARY_PATH')
+        environment['LD_LIBRARY_PATH'] = os.pathsep.join((*directories, inherited) if inherited else directories)
+    return environment
 
 
 def _location_layer(values):

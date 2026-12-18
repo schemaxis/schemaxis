@@ -93,3 +93,15 @@ def require_paraview(
             recovery=f"pass a ParaView installation root, or set {ROOTS_VARIABLE}",
         )
     return found[0].probe() if probe else found[0]
+
+
+def publication_interpreter(roots=None) -> Interpreter:
+    """Resolve the selected installation without borrowing another pvbatch."""
+    if not roots:
+        return require_paraview(probe=False)
+    for root in roots:
+        for path in executable_candidates(root, ('pvbatch',)):
+            if path.is_file() and os.access(path, os.X_OK):
+                return Interpreter('paraview', str(path.resolve()))
+    raise _fault(INTERPRETER_NOT_FOUND, 'no pvbatch found in the selected installation', '$.interpreter',
+                 observed={'rootsSupplied': [str(root) for root in roots]})

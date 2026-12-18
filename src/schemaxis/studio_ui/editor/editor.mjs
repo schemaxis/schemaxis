@@ -21,14 +21,6 @@ import {duplicateKeyDiagnostics} from './settle.mjs';
 import {createFillMode} from './fill.mjs';
 
 const ANALYSIS_DELAY = 150;
-
-function deepFreeze(value) {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(deepFreeze);
-    Object.freeze(value);
-  }
-  return value;
-}
 const LARGE_ANALYSIS_DELAY = 600;
 const LARGE_TEXT = 256 * 1024;
 
@@ -55,9 +47,7 @@ export function createJsonEditor(container, options = {}) {
   };
   const changeListeners = new Set();
   const diagnosticListeners = new Set();
-  const preparedEdits = new WeakSet();
   let unsubscribeRegistry = null;
-  let destroyed = false;
 
   const ensureAst = () => {
     const text = textarea.value;
@@ -450,53 +440,7 @@ export function createJsonEditor(container, options = {}) {
 
     preview: (request) => preview.show(request),
     commitPreview: () => preview.commit(),
-    clearPreview: (options) => preview.clear(options),
-
-    /**
-     * Plan {inserts, fields} against the current text and caret, returning an immutable,
-     * single-use edit owned by this editor, or null when the request cannot be planned.
-     */
-    prepareInsert({inserts, fields = {}}) {
-      if (destroyed) return null;
-      let plan;
-      try {
-        plan = preview.plan({inserts});
-      } catch (error) {
-        console.warn('Preparation failed', error);
-        return null;
-      }
-      const token = deepFreeze({source: textarea.value, version: settling.version,
-        format: state.options.format || 'json', indent: state.options.indent,
-        caretSensitive: inserts.some((insert) => insert.at === '@cursor' || insert.at.endsWith('/-')),
-        selection: [textarea.selectionStart, textarea.selectionEnd],
-        from: plan.from, to: plan.to, text: plan.text, ghosts: structuredClone(plan.ghosts),
-        summaries: structuredClone(plan.summaries), conflicts: structuredClone(plan.conflicts),
-        pointers: structuredClone(plan.pointers), fields: structuredClone(fields)});
-      preparedEdits.add(token);
-      return token;
-    },
-
-    /**
-     * Apply a prepared edit as one undoable change if this editor, its text, text version,
-     * format, indentation, (when the plan used it) caret and the caller's `stillCurrent()`
-     * owner check all hold. Every attempt consumes the edit. Returns false without editing
-     * when it is stale, foreign or already used.
-     */
-    commitPrepared(token, stillCurrent = () => true) {
-      if (!preparedEdits.delete(token) || destroyed || state.readOnly || textarea.value !== token.source
-          || settling.version !== token.version || (state.options.format || 'json') !== token.format
-          || state.options.indent !== token.indent || (token.caretSensitive
-            && (textarea.selectionStart !== token.selection[0] || textarea.selectionEnd !== token.selection[1]))
-          || !stillCurrent()) {
-        return false;
-      }
-      preview.clear({restore: false});
-      replaceText(token.from, token.to, token.text);
-      const end = token.ghosts?.[0]?.from ?? token.from + token.text.length;
-      textarea.setSelectionRange(end, end);
-      afterProgrammaticSelection();
-      return true;
-    },
+    clearPreview: () => preview.clear(),
 
     /** Insert or set a JSON value at an RFC 6901 pointer ('/nodes/-' appends). {multiple: true} inserts a list. */
     insertAtPointer(pointer, jsonValue, {multiple = false, select = true} = {}) {
@@ -514,7 +458,6 @@ export function createJsonEditor(container, options = {}) {
     },
 
     destroy() {
-      destroyed = true;
       settling.destroy();
       analyseSoon.cancel();
       analyseLater.cancel();

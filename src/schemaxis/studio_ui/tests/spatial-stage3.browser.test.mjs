@@ -47,7 +47,7 @@ async function open(s, document = {version:'schemaxis/1',nodes:[],scenes:[]}) {
     // Fail before dispatch if this authoring test accidentally requests native work.
     const post=studio.api.post.bind(studio.api);
     studio.api.post=(path,body)=>{
-      if(['/api/inspect-input','/api/command','/api/preview'].includes(path)||body?.action==='spatial_load'||['run','preview-live'].includes(body?.command))throw Error('Native execution forbidden in Stage 3 browser test');
+      if(['/api/inspect-input','/api/command','/api/preview','/api/run'].includes(path)||body?.action==='spatial_load'||['run','preview-live'].includes(body?.command))throw Error('Native execution forbidden in Stage 3 browser test');
       return post(path,body);
     };
   })()`);
@@ -62,8 +62,6 @@ for (const theme of ['light','dark']) {
       await open(s);
       for(const id of ['slice-sweep','cfd-overview','synchronised-geometry-study']) {
         await s.evaluate(`document.querySelector('[data-library="${id}"]').click()`);
-        await s.wait(`document.querySelector('.library-replace-review')?.textContent.includes('replaces the entire input')`, 'replacement review');
-        await button(s, 'Replace input', '.library-replace-review');
         await s.wait(fill,'template fill');
         for(let n=0;n<5 && await s.evaluate(`Boolean(${fill})`);n++) {
           const heading=await s.evaluate(`${fill}.querySelector('.sx-fill-heading strong').textContent`);
@@ -106,17 +104,20 @@ for (const theme of ['light','dark']) {
         window.runRequests=[];
         const post=studio.api.post.bind(studio.api);
         studio.api.post=(path,body)=>{
-          if(path==='/api/command') {runRequests.push(body);return Promise.resolve({job:'host-boundary'});}
+          if(path==='/api/run') {runRequests.push(body);return Promise.resolve({job:'host-boundary'});}
           return post(path,body);
         };
-        studio.api.waitForJob=async()=>({result:{native:false}});
+        studio.api.waitForJob=async()=>({status:'succeeded',result:{native:false}});
         const refresh=studio.refresh.bind(studio);
         studio.refresh=async()=>{await refresh();studio.store.set({server:{...studio.store.get().server,configured:['paraview']}});};
         studio.store.set({server:{...studio.store.get().server,configured:['paraview']}});
       })()`);
       await s.clickSelector('[data-action="run"]');
       await s.wait('runRequests.length===1','Run dispatch');
-      assert.equal(await s.evaluate('runRequests[0].line'),'preview');
+      assert.deepEqual(await s.evaluate('runRequests[0]'),await s.evaluate(`(()=>{
+        const {id,revision}=${active}.store.get().record;
+        return {document:id,revision};
+      })()`));
       const checked=await s.evaluate(`studio.api.post('/api/validate',{provider:'paraview',source:${active}.editor.getValue()})`);
       assert.equal(checked.valid,true);
       assert.equal(checked.validation.code,'TIME_INSPECTION_REQUIRED');

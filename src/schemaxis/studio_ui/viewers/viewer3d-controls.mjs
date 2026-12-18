@@ -14,7 +14,24 @@ import {viewerIcon} from './icons.mjs';
  * Returns {element: DocumentFragment-like array, update(state)}.
  */
 export function buildToolbar(actions) {
-  const fit = toolButton({icon: 'fit', title: 'Fit view (F)', onClick: actions.fit});
+  const fit = toolButton({icon: 'fit', title: 'Fit data (F)', onClick: actions.fit});
+  const viewActions = toolSelect({label: '3D view actions', value: '', options: [
+    ['', 'View actions…'], ['fitSelected', 'Fit selected'], ['pivot', 'Choose orbit centre…'],
+    ['resetPivot', 'Reset orbit centre'], ['rollLeft', 'Roll left (,)'], ['rollRight', 'Roll right (.)'],
+    ['box', 'Pick Spatial box…'],
+  ], onChange: changeAction, title: 'Fit, roll, orbit centre and Spatial box selection'});
+  const boxOptions = h('optgroup', {label: 'Select Spatial box'});
+  viewActions.append(boxOptions);
+  const opacity = h('input', {type: 'range', class: 'vw-range vw-range-short', min: '0', max: '100', step: '1',
+    'aria-label': 'Selected Spatial box opacity'});
+  const opacityGroup = h('label', {class: 'vw-field', hidden: true}, 'Opacity', opacity);
+  opacity.addEventListener('input', () => actions.opacity(Number(opacity.value) / 100));
+  let listedBoxes;
+  function changeAction(value) {
+    if (value.startsWith('box:')) actions.chooseBox(value.slice(4));
+    else actions.action(value);
+    viewActions.value = '';
+  }
   const viewButtons = Object.entries(VIEWS).map(([name, view]) => h('button', {
     type: 'button',
     class: 'vw-seg-btn',
@@ -46,11 +63,27 @@ export function buildToolbar(actions) {
   const flip = toolButton({icon: 'flip', title: 'Flip kept side', pressed: false, onClick: actions.flip});
   flip.disabled = true;
 
-  const element = [fit, views, separator(), perspective, navigation, speedGroup, separator(), wireframe,
+  const element = [fit, viewActions, opacityGroup, views, separator(), perspective, navigation, speedGroup, separator(), wireframe,
     separator(), h('span', {class: 'vw-icon-label', 'aria-hidden': 'true'}, viewerIcon('section')), sectionAxis, sectionPosition,
     sectionValue, flip, spacer()];
 
   function update(state) {
+    if (listedBoxes !== state.boxes) {
+      listedBoxes = state.boxes;
+      boxOptions.replaceChildren(...Array.from(listedBoxes.values(), box => h('option',
+        {value: 'box:' + box.id}, box.label)));
+    }
+    viewActions.querySelector('[value="fitSelected"]').disabled = !state.hasSelection;
+    viewActions.querySelector('[value="pivot"]').disabled = !state.hasFaces || state.navigation === 'walk';
+    viewActions.querySelector('[value="resetPivot"]').disabled = !state.hasContent || state.navigation === 'walk';
+    viewActions.querySelector('[value="box"]').disabled = !listedBoxes.size;
+    fit.disabled = !state.hasContent;
+    opacityGroup.hidden = !state.selectedBox;
+    if (state.selectedBox) {
+      opacity.value = String(Math.round(state.selectedBox.opacity * 100));
+      opacity.title = state.selectedBox.label + ' · ' + opacity.value + '%';
+      opacity.setAttribute('aria-valuetext', opacity.title);
+    }
     setPressed(perspective, state.perspective);
     perspective.disabled = state.navigation === 'walk';
     navigation.value = state.navigation;

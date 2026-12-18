@@ -10,8 +10,10 @@ const STALE_NOTICE_INTERVAL = 5000;
 const READ_ONLY = new Set(['project', 'suggest_ports', 'export_template', 'compile']);
 
 /** Selection is null, {kind: 'nodes', ids}, {kind: 'edge', id} or {kind: 'loop', id}. */
-export function createModel(ctx, documentId) {
+export function createModel(ctx, documentId, {readOnly = false} = {}) {
+  const writable = () => !readOnly && ctx.role?.() !== 'user';
   const store = new Store({
+    readOnly: !writable(),
     name: '',
     revision: null,
     projection: null,
@@ -38,7 +40,7 @@ export function createModel(ctx, documentId) {
     return result;
   }
 
-  const model = {store, documentId};
+  const model = {store, documentId, writable, readOnly};
 
   /** Effective positions: local drags win over the server layout; missing ones are laid out. */
   model.layout = (projection, local) => {
@@ -112,7 +114,7 @@ export function createModel(ctx, documentId) {
     store.set({name: record.name, revision: record.revision, undoCount: record.undoCount,
       redoCount: record.redoCount});
     try {
-      const upgrade = record.document?.version === 'schemaxis.workflow-design/1';
+      const upgrade = writable() && record.document?.version === 'schemaxis.workflow-design/1';
       apply(await post(upgrade ? 'upgrade' : 'project', {}));
       if (upgrade) await ctx.refresh();
       return true;
@@ -140,6 +142,7 @@ export function createModel(ctx, documentId) {
    * Options: title (toast title), quiet (also return {fault} for inline dialog recovery).
    */
   model.action = (action, params = {}, {title, quiet = false} = {}) => serial(async () => {
+    if (!writable() && action !== 'project' && action !== 'suggest_ports') return undefined;
     inFlight += 1;
     store.set({busy: true});
     try {
@@ -172,6 +175,7 @@ export function createModel(ctx, documentId) {
 
   /** Undo or redo through the shared authoring endpoint, then refresh the projection. */
   model.history = (direction) => serial(async () => {
+    if (!writable()) return false;
     const state = store.get();
     const label = direction === 'undo' ? 'Undo' : 'Redo';
     inFlight += 1;
@@ -198,6 +202,7 @@ export function createModel(ctx, documentId) {
 
   /** Validate and save a structured edit against its captured revision, preserving source format. */
   model.saveDocument = (document, revision) => serial(async () => {
+    if (!writable()) throw Error('This workflow design is read-only.');
     inFlight += 1;
     store.set({busy: true});
     try {
@@ -216,6 +221,7 @@ export function createModel(ctx, documentId) {
 
   /** Apply complete source using its editing baseline, retaining conflicting local drafts. */
   model.saveSource = (source, revision, format = "json") => serial(async () => {
+    if (!writable()) return undefined;
     store.set({busy: true});
     try {
       const result = await ctx.api.post('/api/authoring', {action: 'source', document: documentId, revision, source, format});
@@ -277,12 +283,14 @@ export function createModel(ctx, documentId) {
 
   /** Locally move nodes (optimistic); persist later with commitMoves. */
   model.moveLocal = (moves) => {
+    if (!writable()) return;
     const state = store.get();
     const local = {...state.local, ...moves};
     store.set({local, positions: {...state.positions, ...moves}});
   };
 
   model.commitMoves = async (ids) => {
+    if (!writable()) return;
     const state = store.get();
     const positions = {};
     for (const id of ids) {
@@ -319,5 +327,11 @@ export function createModel(ctx, documentId) {
   model.loopsOf = (projection, {node, edge}) => (projection ? projection.loops : []).filter((loop) => (
     node ? loop.members.includes(node) : loop.edgeIds.includes(edge)));
 
+  model.dispose = ctx.store?.watch(state => state.settings, () => {
+    if (store.get().readOnly === !writable()) return;
+    const readOnly = !writable();
+    const projection = store.get().projection;
+    store.set({readOnly, ...(readOnly ? {local: {}, connecting: null, positions: model.layout(projection, {})} : {})});
+  }) || (() => {});
   return model;
 }

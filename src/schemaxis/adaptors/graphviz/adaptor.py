@@ -16,7 +16,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 from .inspection import inspect
 
 VERSION = 'schemaxis.graphviz/1'
@@ -118,14 +120,15 @@ def dot(p):
 def commands(executable,directory):
     return {'version':[executable,'-V'],'layout':[executable,'-Kdot','-Tplain','-o',str(directory/'graph.plain'),'-Tsvg','-o',str(directory/'graph.svg'),str(directory/'graph.dot')]}
 def stage_inputs(stage):return ['graph.dot'] if stage=='layout' else []
-def launcher(directory,stage,command):
+def launcher(directory,stage,command, *, library_aware=False):
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'+f'command={command!r}\npaths={[str(directory/n) for n in stage_inputs(stage)]!r}\nbindings={{}}\n'
         +'resource.setrlimit(resource.RLIMIT_AS,(536870912,536870912))\nresource.setrlimit(resource.RLIMIT_FSIZE,(8388608,8388608))\nresource.setrlimit(resource.RLIMIT_CPU,(30,30))\n'
         +'for name in paths:\n    fd=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))\n    with os.fdopen(fd,"rb") as stream:\n        info=os.fstat(stream.fileno())\n'
         +f'        if not stat.S_ISREG(info.st_mode) or info.st_size>{LIMIT}: raise ValueError("invalid native input")\n        data=stream.read({LIMIT+1})\n'
         +'    bindings[name]=hashlib.sha256(data).hexdigest()\n'
         +f'Path({str(directory/(stage+"-inputs.json"))!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
-        +'os.execve(command[0],command,{"LANG":"C","HOME":str(Path.cwd())})\n')
+        +'os.execve(command[0],command,' + isolated_environment_source('{"LANG":"C","HOME":str(Path.cwd())}', library_aware=library_aware)
+        + ')\n')
 def artifacts(directory):
     return [{'file':str(directory/n),'kind':kind,'sha256':digest(directory,n)} for n,kind in [('graph.svg','image'),('graph.dot','text'),('graph.plain','text'),('layout.json','text')]]
 def evidence_names():return {'authored.json','plan.json',*[s+x for s in ('version','layout') for x in ('-launcher.py','-inputs.json','-submission.json','.stdout','.stderr')]}
@@ -153,8 +156,9 @@ def run(document,directory,*,executable=None,timeout=300):
     try:
         (directory/'graph.dot').write_text(dot(p))
         for stage,command in commands(str(executable),directory).items():
-            path=directory/(stage+'-launcher.py');path.write_text(launcher(directory,stage,command))
-            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory)})
+            path=directory/(stage+'-launcher.py')
+            write_isolated_launcher(path, launcher, directory, stage, command)
+            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(),{'LANG':'C','HOME':str(directory)}, isolated=True)
             if stage=='version':runtime_identity(directory)
         if bounded(directory/'layout.stdout') or bounded(directory/'layout.stderr'):fail('NATIVE_LAYOUT_WARNING','Graphviz emitted unexpected output/warnings; inspect retained logs')
         summary=inspect(directory,p,bounded,topology);atomic_json(directory/'layout.json',summary)
@@ -182,7 +186,7 @@ def verify(directory,require_result=True):
         for stage,command in commands(executable,directory).items():
             submission=read(directory,stage+'-submission.json');interpreter=submission.get('interpreter',{}).get('executable');path=directory/(stage+'-launcher.py')
             if not isinstance(interpreter,str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand')!=[interpreter,str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode']!=0:fail('VERIFICATION_FAILED','native command/completion differs',stage)
-            if bounded(path).decode()!=launcher(directory,stage,command):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
             if read(directory,stage+'-inputs.json')!={str(directory/n):digest(directory,n) for n in stage_inputs(stage)}:fail('VERIFICATION_FAILED','native inputs differ',stage)
         # Classify a retained version only after checking its receipt binding.
         for n in ('version.stderr','version.stdout'):

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 David L. F. Gaden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {overlayBounds, prepareOverlays} from '../viewers/spatial-overlay.mjs';
+import {overlayBounds, pickOverlayBox, prepareOverlays, setBoxOpacity} from '../viewers/spatial-overlay.mjs';
 import {prepareGeometry} from '../viewers/geometry.mjs';
 
 test('boxes draw twelve edges, flat boxes four, line boxes one, and point boxes a dot', () => {
@@ -41,4 +41,20 @@ test('malformed and nonfinite primitives are refused before rendering', () => {
     {id: 'x', kind: 'box', min: [0, 0, 0], max: [1, 1, {$expr: '2'}]},
     {id: 'x', kind: 'line', start: [0, 0, 0]}]) assert.throws(() => prepareOverlays([item]), /finite XYZ/);
   assert.throws(() => prepareOverlays(Array(10001).fill(null)), /At most/);
+});
+
+test('coincident box edges hit the frontmost visible box; opacity and clipping are individual', () => {
+  const items = [0, 1].map(z => ({id: 'z' + z, kind: 'box', min: [-1, -1, z], max: [1, 1, z]}));
+  const overlay = prepareOverlays(items, {centre: [0, 0, 0], radius: 1});
+  const view = {yaw: -Math.PI/2, pitch: Math.PI/2, nx: 0, ny: 0.5, scale: 2, aspect: 1};
+  const section = {axis: -1, cut: 0, side: 1};
+  assert.equal(pickOverlayBox(overlay, view, section, 500, 7).id, 'z1');
+  assert.equal(pickOverlayBox(overlay, view, {...section, axis: 2, cut: 0.5}, 500, 7).id, 'z0');
+  const front = overlay.boxes.get('z1');
+  assert.ok(setBoxOpacity(overlay, front, 0.25));
+  assert.equal(overlay.lines[front.lineStart + 5], 0.25);
+  assert.equal(overlay.lines[5], 1);
+  assert.ok(setBoxOpacity(overlay, front, 0));
+  assert.equal(pickOverlayBox(overlay, view, section, 500, 7).id, 'z0');
+  assert.equal(pickOverlayBox(overlay, {...view, ny: 0}, section, 500, 7), null);
 });

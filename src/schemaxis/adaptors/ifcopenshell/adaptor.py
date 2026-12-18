@@ -23,7 +23,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.ifcopenshell/1'
 OPERATION = 'scheduleWalls'
@@ -199,7 +201,7 @@ def commands(executable, p):
 def stage_inputs(stage): return [WORKER_FILE] if stage == 'version' else [SOURCE_FILE, INTENT_FILE, WORKER_FILE]
 
 
-def launcher(directory, stage, command, p):
+def launcher(directory, stage, command, p, *, library_aware=False):
     """Trusted launcher: binds inputs by hash, fixes the environment and resource caps, never trusts ambient configuration."""
     environment = {'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'}
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'
@@ -211,7 +213,8 @@ def launcher(directory, stage, command, p):
         + '        h=hashlib.sha256();count=0\n        for block in iter(lambda:stream.read(1<<20),b""):\n            count+=len(block);h.update(block)\n'
         + '        if count!=info.st_size: raise ValueError("native input changed while read")\n    bindings["files"][name]=h.hexdigest()\n'
         + f'Path({stage + "-inputs.json"!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
-        + 'os.execve(command[0],command,dict(environment))\n')
+        + 'os.execve(command[0],command,' + isolated_environment_source('dict(environment)', library_aware=library_aware)
+        + ')\n')
 
 
 def identity_of(directory, code='UNSUPPORTED_NATIVE_VERSION'):
@@ -368,8 +371,8 @@ def run(document, directory, *, executable=None, timeout=300):
         (directory / INTENT_FILE).write_bytes(encode_json(intent_of(p)))
         checkpoint()
         for stage, command in commands(executable, p).items():
-            path = directory / (stage + '-launcher.py');path.write_text(launcher(directory, stage, command, p));launched = True
-            execute([sys.executable, str(path)], directory, stage, deadline - time.monotonic(), {'LANG': 'C.UTF-8'})
+            path = directory / (stage + '-launcher.py');write_isolated_launcher(path, launcher, directory, stage, command, p);launched = True
+            execute([sys.executable, str(path)], directory, stage, deadline - time.monotonic(), {'LANG': 'C.UTF-8'}, isolated=True)
             if stage == 'version': atomic_json(directory / 'runtime.json', {'executable': executable, **identity_of(directory)})
         checkpoint()
         extract, reopen = (bounded(directory / n) for n in ('native-extract.json', 'native-reopen.json'))
@@ -413,7 +416,7 @@ def verify(directory, require_result=True):
             submission = read(directory, stage + '-submission.json');path = directory / (stage + '-launcher.py')
             interpreter = submission.get('interpreter', {}).get('executable') if isinstance(submission, dict) and isinstance(submission.get('interpreter'), dict) else None
             if not isinstance(interpreter, str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand') != [interpreter, str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0: fail('VERIFICATION_FAILED', 'native command/completion differs', stage)
-            if bounded(path).decode() != launcher(directory, stage, command, p): fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command, p): fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
             bindings = read(directory, stage + '-inputs.json');wanted = {'files': {n: digest(directory, n, SOURCE_LIMIT) for n in stage_inputs(stage)}}
             if not same_json(bindings, wanted): fail('VERIFICATION_FAILED', 'native input binding differs', stage)
         identity = identity_of(directory, 'VERIFICATION_FAILED')

@@ -16,6 +16,7 @@ import uuid
 
 from schemaxis.core.faults import SchemaxisError, Fault
 from schemaxis.artifacts import atomic_json, runtime_archive
+from schemaxis.configuration import native_environment
 
 MAX_BYTES = 32 * 1024 * 1024
 DATA_TRANSITION = {'expected', 'document', 'roots', 'state', 'preserve', 'request'}
@@ -202,7 +203,7 @@ class ProcessSession:
                           ', parent_start=' + repr(owner['startTime']) +
                           (', provider=' + repr(self.provider) if self.worker_module else '') + ')\n')
         arguments = [str(executable), *configuration.get('liveArguments', []), str(script)]
-        environment = os.environ.copy()
+        environment = native_environment(self.provider)
         for key in ('PYTHONHOME', 'PYTHONPATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'LD_PRELOAD'):
             environment.pop(key, None)
         self._log = (self.directory / 'native.log').open('wb')

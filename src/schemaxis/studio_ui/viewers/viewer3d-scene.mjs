@@ -4,7 +4,7 @@
 
 import {eyeOf, viewParameters} from './camera.mjs';
 import {formatNumber, parseColour} from './common.mjs';
-import {add, basis, isPerspective, mul, pickGeometry, projectPoint, screenRay, unit, WALK_FAR, WALK_FOV,
+import {add, basis, isPerspective, mul, nearestFace, pickGeometry, projectPoint, screenRay, unit, WALK_FAR, WALK_FOV,
   WALK_NEAR} from './geometry.mjs';
 
 export const PICK_RADIUS_PX = 7;
@@ -13,17 +13,40 @@ export const PICK_RADIUS_PX = 7;
  * Pick at normalised device coordinates. heightPx is the viewport CSS height
  * (the pick radius is PICK_RADIUS_PX CSS pixels). Returns pickGeometry's hit or null.
  */
-export function pickAt(mesh, camera, section, nx, ny, aspect, heightPx) {
+export function pickAt(mesh, camera, section, nx, ny, aspect, heightPx, surfaceOnly = false) {
   if (!mesh) {
     return null;
   }
   const parameters = viewParameters(camera, aspect, nx, ny);
   const perspective = isPerspective(parameters.mode);
   const {origin, direction} = screenRay(parameters);
+  if (surfaceOnly) return nearestFace(mesh, origin, direction, section.axis, section.cut, section.side, parameters);
   const pixel = (2 * PICK_RADIUS_PX) / Math.max(1, heightPx);
   const tolerance = pixel * (perspective ? Math.tan(WALK_FOV / 2) : camera.scale);
   const projection = perspective ? {...parameters, pixelTolerance: pixel} : null;
   return pickGeometry(mesh, origin, direction, section.axis, section.cut, tolerance, projection, section.side);
+}
+
+/** Normalised bounds of the actual rendered primitives belonging to one native object. */
+export function objectBounds(mesh, id) {
+  if (!mesh?.objectRanges.has(id)) return null;
+  const minimum = [Infinity, Infinity, Infinity], maximum = [-Infinity, -Infinity, -Infinity];
+  function include(values, offset = 0) {
+    for (let k = 0; k < 3; k++) {
+      minimum[k] = Math.min(minimum[k], values[offset + k]);
+      maximum[k] = Math.max(maximum[k], values[offset + k]);
+    }
+  }
+  for (const element of mesh.elements) {
+    if (element.object !== id) continue;
+    if (element.type === 'face') {
+      const end = (element.triangleStart + element.triangleCount) * 9;
+      for (let i = element.triangleStart * 9; i < end; i += 3) include(mesh.positions, i);
+    } else if (element.type === 'edge') {
+      for (const point of element.points) include(point);
+    } else include(element.point);
+  }
+  return Number.isFinite(minimum[0]) ? {minimum, maximum} : null;
 }
 
 /** The pick payload for an element: identities come only from the loaded payload. */
@@ -98,7 +121,7 @@ export function projectWorld(mesh, camera, worldPoint, aspect) {
 
 /** Renderer view parameters for a camera and viewport aspect ratio. */
 export function drawParameters(camera, aspect) {
-  const b = basis(camera.yaw, camera.pitch);
+  const b = basis(camera.yaw, camera.pitch, camera.roll);
   const perspective = isPerspective(viewParameters(camera, aspect).mode);
   const extent = perspective ? Math.tan(WALK_FOV / 2) : camera.scale;
   return {

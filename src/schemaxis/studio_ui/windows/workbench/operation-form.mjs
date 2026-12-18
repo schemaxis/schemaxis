@@ -1,7 +1,7 @@
 // Copyright (C) 2026 David L. F. Gaden.
-import {assertCollectionCapacity} from './collection-limit.mjs';
 import {spatialAction, spatialRequest} from '../spatial/host.mjs';
 import {spatialInput, spatialField, readSpatialInput, expressionValue, spatialFieldType, reportSpatialCheck, reportSpatialFault} from '../../editor/spatial-input.mjs';
+import {expressionTools, expressionType, loadExpressionCatalogue} from '../../editor/expression-editor.mjs';
 // Recursive literal schema forms. Unknown/free JSON remains editable; required
 // blanks become durable fill markers rather than plausible invented values.
 import {conceptHelp, nativeBinding, correctionHelp, sameExplanation} from './concept-help.mjs';
@@ -11,9 +11,10 @@ import {subsetChips} from './subset-chips.mjs';
 import {editVolume} from '../spatial/volume-editor.mjs';
 import {quotedName} from '../spatial/volume-model.mjs';
 import {readerSelection} from './reader-selection.mjs';
-import {fileSubsetBrowser, inputBrowser} from './input-browser.mjs';
+import {inputBrowser} from './input-browser.mjs';
 import {selectLine} from './line-selector.mjs';
-import {initialOperation, nextIdentity, pipelineChoices} from './authoring-defaults.mjs';
+import {initialOperation, identityPool, nextIdentity, pipelineChoices} from './authoring-defaults.mjs';
+import {dependentNodes} from './pipeline-edit.mjs';
 import {referenceControl} from './pipeline-picker.mjs';
 import {h, mount} from '../../lib/dom.mjs';
 import {openDialog} from '../../shell/dialog.mjs';
@@ -25,7 +26,7 @@ import {GROUPS, scopes, ownerAt, equal, inspectionInput} from '../variables/mode
 import {markers} from '../../editor/insert-fields.mjs';
 import {isFill} from '../../editor/fill-data.mjs';
 import {multiMode} from './multi-mode.mjs';
-import {suggestedName, applyRows, savedNameHelp, instanceNames} from './element-authoring.mjs';
+import {suggestedName, applyRows} from './element-authoring.mjs';
 import {entryName} from './authoring-defaults.mjs';
 import {contextTopic, decodePage} from '../help/model.mjs';
 import {renderPage} from '../help/render.mjs';
@@ -34,22 +35,11 @@ export function resolve(spec, definitions) {
   if (!spec?.$ref) return spec || {};
   const key = spec.$ref.replace('#/$defs/', '').replaceAll('~1', '/').replaceAll('~0', '~');
   const result = {...definitions[key], ...Object.fromEntries(Object.entries(spec).filter(([key]) => key !== '$ref'))};
-  const guide = definitions[key]?.['x-studio-guide'];
-  if (guide) {
-    const local = spec['x-studio-guide'];
-    result['x-studio-guide'] = {...guide, ...(local?.explanation ? local : {}),
-      ...(local?.authoring ? {authoring: local.authoring} : {})};
+  if (!spec['x-studio-guide']?.explanation && definitions[key]?.['x-studio-guide']?.explanation) {
+    result['x-studio-guide'] = definitions[key]['x-studio-guide'];
   }
   return result;
 }
-function supportsOutputPort(schema, definitions, depth = 0) {
-  if (depth > 8) return false;
-  const spec = resolve(schema, definitions);
-  return Boolean(spec.properties?.node && spec.properties?.port)
-    || Boolean(spec.items && supportsOutputPort(spec.items, definitions, depth + 1))
-    || (spec.oneOf || spec.anyOf || []).some(branch => supportsOutputPort(branch, definitions, depth + 1));
-}
-
 export function marker(spec, label) {
   let type = spec.enum ? 'enum' : spatialFieldType(spec) || (['string', 'boolean'].includes(spec.type) ? spec.type : 'json');
   if (type === 'string') {
@@ -73,13 +63,6 @@ export function requiredTemplate(raw, definitions, label = 'value') {
     Object.entries(spec.properties).filter(([key, value]) => spec.required?.includes(key) || Object.hasOwn(value, 'const'))
       .map(([key, value]) => [key, requiredTemplate(value, definitions, `${label}.${key}`)]));
   return marker(spec, label);
-}
-
-function authoringLiteral(value) {
-  if (expressionValue(value)) return {$fill: 'runtimeValue'};
-  if (Array.isArray(value)) return value.map(authoringLiteral);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, authoringLiteral(child)]));
 }
 
 function control(raw, definitions, label, documentValue, seed, depth = 0, ctx = null, path = '') {
@@ -135,7 +118,8 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
   const body = h('div', {class: 'operation-control'});
   const element = h('div', {class: 'operation-field'}, h('div', {class: 'operation-field-label'},
     h('strong', {}, spec.title || label.split('.').at(-1)), h('button', {class: 'button quiet small', type: 'button',
-      'aria-label': `Help for ${label}`, onClick: () => { help.hidden = !help.hidden; element.classList.toggle('help-open', !help.hidden); }}, '?')), nativeBinding(spec['x-studio-guide']), spec.description && spec['x-studio-guide']?.status !== 'pending' ? h('p', {class: 'operation-field-description'}, spec.description) : null, help, body);
+      'aria-label': `Help for ${label}`, onClick: () => { help.hidden = !help.hidden; element.classList.toggle('help-open', !help.hidden); }}, '?'),
+    ctx?.feedbackAt !== path ? correctionHelp(spec['x-studio-guide'], label, ctx, {path, provider: ctx?.guidanceProvider}) : null), spec['x-studio-control']?.kind === 'data-field' ? null : nativeBinding(spec['x-studio-guide']), spec.description && spec['x-studio-guide']?.status !== 'pending' ? h('p', {class: 'operation-field-description'}, spec.description) : null, help, body);
   if (Object.hasOwn(spec, 'const') || spec.enum?.length === 1) {
     const value = Object.hasOwn(spec, 'const') ? spec.const : spec.enum[0];
     body.append(h('code', {}, JSON.stringify(value)));
@@ -163,6 +147,11 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
     }
     body.append(presentation.element); return {element, read: presentation.read};
   }
+  if (spec['x-studio-reference']?.multiple && !JSON.stringify(spec).includes('"port"')) {
+    const picker = subsetChips({label, initial: Array.isArray(initial) ? initial : [],
+      choices: pipelineChoices(ctx?.inputChoices ?? documentValue, spec['x-studio-reference'].kind, ctx?.operationKinds).map(node => ({id: node.id, label: `${node.id} · ${node.filter || 'Object'}`}))});
+    body.append(picker.element); return {element, read: picker.read};
+  }
   if (spec['x-studio-control']?.kind === 'reader-selection') {
     const picker = readerSelection({initial, label, field: spec['x-studio-control'].field, inspect: live => ctx.inspectReader(live),
       names: ctx.caseNames, fallback: spec.default});
@@ -170,8 +159,8 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
   }
   if (spec['x-studio-reference']) {
     const reference = spec['x-studio-reference'];
-    const target = referenceControl({documentValue, reference, initial, label, kinds: ctx?.operationKinds,
-      allowPort: supportsOutputPort(spec, definitions),
+    const target = referenceControl({documentValue: ctx?.inputChoices ?? documentValue, reference, initial, label, kinds: ctx?.operationKinds,
+      allowPort: JSON.stringify(spec).includes('"port"') || JSON.stringify(spec).includes('dataReference'),
       onChange: () => ctx?.inputListeners?.forEach(listener => listener())});
     if (reference.port) ctx?.inputReaders?.set(reference.port, target.read);
     body.append(target.element);
@@ -217,184 +206,6 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
     });
     body.append(picker.element); return {element, read: picker.read};
   }
-  const subset = spec['x-studio-control'];
-  const assemblyPaths = subset?.kind === 'assembly-paths';
-  const readerArrays = subset?.kind === 'reader-array-domain';
-  if ((assemblyPaths || readerArrays || subset?.kind === 'dataset-arrays') && (initial === undefined || isFill(initial)
-      || Array.isArray(initial) && initial.every(value => typeof value === 'string'))) {
-    const picker = subsetChips({label, choices: [], initial: Array.isArray(initial) ? initial : [],
-      choiceNoun: assemblyPaths ? 'block paths' : 'dataset arrays', preserveOrder: true});
-    const inputReference = () => ctx?.inputReaders?.get(subset.input)?.();
-    const assembly = () => assemblyPaths
-      ? ctx?.optionReaders?.get(subset.assemblyOption)?.() ?? subset.defaultAssembly : null;
-    const selectionScope = () => readerArrays ? ctx?.readerChoiceScope?.() : JSON.stringify([inputReference(), assembly()]);
-    const status = h('p', {class: 'wb-help', role: 'status'},
-      readerArrays ? 'Load names reported for the selected reader source.' : 'Load names from the selected input.');
-    const name = h('input', {class: 'input', 'aria-label': assemblyPaths ? `Block selector for ${label}` : `Array name for ${label}`});
-    const add = () => {
-      if (name.value.trim()) { picker.add(name.value); name.value = ''; }
-    };
-    name.addEventListener('keydown', event => {
-      if (event.key === 'Enter') { event.preventDefault(); add(); }
-    });
-    let input = selectionScope(), revision = 0;
-    ctx?.inputListeners?.push(() => {
-      const current = selectionScope();
-      if (current !== input) {
-        input = current; revision++; picker.setChoices([]);
-        status.textContent = 'The selection source changed. Load names to refresh the choices.';
-      }
-    });
-    body.append(h('div', {class: 'wb-button-row'},
-      h('button', {class: 'button small', type: 'button', onClick: async () => {
-        const reference = inputReference(), request = ++revision, selected = assembly();
-        input = selectionScope();
-        if (assemblyPaths && typeof selected !== 'string') {
-          status.textContent = 'Choose a literal assembly first.'; return;
-        }
-        if (readerArrays && !ctx?.inspectOwnReader) {
-          status.textContent = 'Reader choices are unavailable in this form.'; return;
-        }
-        if (!readerArrays && (!reference || !ctx?.inspectNode)) { status.textContent = 'Choose the pipeline input first.'; return; }
-        if (!readerArrays && typeof reference !== 'string' && typeof reference.node !== 'string') {
-          status.textContent = 'Choose a literal pipeline input first.'; return;
-        }
-        status.textContent = 'Loading names…';
-        try {
-          const result = await (readerArrays ? ctx.inspectOwnReader() : ctx.inspectNode(reference, true));
-          if (request !== revision || !body.isConnected || input !== selectionScope()) return;
-          if (readerArrays) {
-            const available = result.readerChoices?.[subset.field];
-            picker.setChoices(Array.isArray(available) ? available.map(id => ({id, label: id})) : []);
-            status.textContent = available ? 'Choices reported by the reader.' : 'The reader did not report choices for this field.';
-          } else if (assemblyPaths) {
-            const blocks = result.assemblies?.[selected];
-            picker.setChoices(Array.isArray(blocks) ? blocks.filter(block => block.depth > 0)
-              .map(block => ({id: block.selector, label: block.selector})) : []);
-            status.textContent = blocks ? `Paths reported for ${selected}.` : `The input did not report ${selected}.`;
-          } else {
-            const reported = result.observation?.fields?.[subset.association];
-            picker.setChoices(Object.keys(reported || {}).map(id => ({id, label: id})));
-            status.textContent = reported ? 'Choices reported by the current input.' : 'The input did not report this array association.';
-          }
-        } catch (fault) {
-          if (request === revision) status.textContent = fault.message;
-        }
-      }}, assemblyPaths ? 'Load block paths' : 'Load array names'), name,
-      h('button', {class: 'button small', type: 'button', onClick: add}, assemblyPaths ? 'Add selector' : 'Add exact name')), status, picker.element);
-    return {element, read: picker.read};
-  }
-  if (spec['x-studio-control']?.kind === 'document-nodes' && (initial === undefined
-      || Array.isArray(initial) && initial.every(value => typeof value === 'string'))) {
-    const choices = pipelineChoices(documentValue, spec['x-studio-control'].nodeKind, ctx?.operationKinds)
-      .map(node => ({id: node.id, label: `${node.id} · ${node.filter || 'Object'}`}));
-    const picker = subsetChips({label, choices, initial, preserveOrder: true});
-    body.append(picker.element);
-    return {element, read: picker.read};
-  }
-  if (subset?.kind === 'inspected-entries' && (initial === undefined
-      || Array.isArray(initial) && initial.every(value => typeof value === 'string')
-      && new Set(initial).size === initial.length)) {
-    const picker = subsetChips({label, choices: [], initial, preserveOrder: true, choiceNoun: 'source names'});
-    const current = () => {
-      const draft = ctx.formDraft?.() || documentValue;
-      const segments = ((ctx.formPointer?.() || '') + path).split('/');
-      const parent = segments.slice(0, -1 - (subset.sourceLevels || 0)).join('/');
-      const pointer = (subset.documentSource ? '' : parent) + subset.source;
-      const source = subset.sourcePointer ? pointer : atPointer(draft, pointer);
-      return {draft, source, fingerprint: JSON.stringify(replacing(draft, segments.join('/'), null))};
-    };
-    const status = h('p', {class: 'wb-help', role: 'status'});
-    const name = h('input', {class: 'input', 'aria-label': `Exact name for ${label}`});
-    let revision = 0, inspectedSource;
-    ctx.formChanges?.add(() => {
-      if (!body.isConnected) return false;
-      if (inspectedSource === undefined) return true;
-      let fingerprint;
-      try { ({fingerprint} = current()); } catch { /* A draft field is incomplete. */ }
-      if (fingerprint !== inspectedSource) {
-        inspectedSource = undefined;
-        revision++;
-        picker.setChoices([]);
-        status.textContent = 'The source changed. Load names to refresh the choices.';
-      }
-      return true;
-    });
-    const load = async () => {
-      const request = ++revision;
-      picker.setChoices([]);
-      try {
-        const {draft, source, fingerprint} = current();
-        if (typeof source !== 'string' || !source) throw Error('Choose a source first.');
-        inspectedSource = fingerprint;
-        const provider = ctx.store.get().adaptors.find(a => a.routes.includes(draft.version))?.id;
-        status.textContent = 'Loading names…';
-        const endpoint = subset.native ? '/api/inspect-input' : '/api/peek-input';
-        const response = await ctx.api.post(endpoint, {provider, input: draft, node: source});
-        const result = subset.native ? (await ctx.api.waitForJob(response.job)).result : response;
-        if (request !== revision || !body.isConnected || current().fingerprint !== fingerprint) return;
-        const choices = result.readerChoices?.[subset.field];
-        picker.setChoices(Array.isArray(choices) ? choices.map(id => ({id, label: id})) : []);
-        status.textContent = result.scope || (choices ? 'Names reported by the selected source.' : 'No choices reported.');
-      } catch (fault) {
-        if (request === revision && body.isConnected) status.textContent = fault.message;
-      }
-    };
-    body.append(h('div', {class: 'wb-button-row'},
-      h('button', {class: 'button small', type: 'button', onClick: load}, 'Load source names'), name,
-      h('button', {class: 'button small', type: 'button', onClick: () => {
-        if (name.value.trim()) { picker.add(name.value); name.value = ''; }
-      }}, 'Add exact name')), status, picker.element);
-    return {element, read: picker.read};
-  }
-  if (subset?.kind === 'document-entries' && (initial === undefined
-      || Array.isArray(initial) && initial.every(value => typeof value === 'string') && new Set(initial).size === initial.length)) {
-    const choices = document => {
-      const segments = ((ctx?.formPointer?.() || '') + path).split('/');
-      const scope = subset.scopeDepth ? segments.slice(0, subset.scopeDepth + 1).join('/') : '';
-      const fields = [subset.field].flat();
-      const qualified = subset.qualified;
-      const ownerScope = qualified?.activeDepth ? segments.slice(0, qualified.activeDepth + 1).join('/') : scope;
-      const active = qualified && new Set(qualified.activeAt.map(pointer => atPointer(document, ownerScope + pointer)));
-      const collections = [...(subset.rootCollections || []), ...[subset.collection].flat().map(path => (scope || '') + path)];
-      const ids = collections.flatMap(collection => {
-        const entries = [atPointer(document, collection)].flat().filter(entry => {
-          if (!subset.match) return true;
-          const matched = entry?.[subset.match.field] === subset.match.value;
-          return subset.match.invert ? !matched : matched;
-        });
-        if (!qualified) return entries.flatMap(entry => fields.map(field => entry?.[field]));
-        return entries.flatMap(entry => {
-          const owner = entry?.[qualified.ownerField], members = entry?.[qualified.members];
-          if (typeof owner !== 'string' || !active.has(owner) || !Array.isArray(members)) return [];
-          return members.flatMap(member => fields.map(field => member?.[field]).filter(name => typeof name === 'string')
-            .map(name => qualified.unqualified ? name : `${owner}.${name}`));
-        });
-      });
-      return [...new Set(ids.filter(id => typeof id === 'string' && id && !subset.exclude?.includes(id)))]
-        .map(id => ({id, label: id}));
-    };
-    const picker = subsetChips({label, choices: choices(documentValue), initial, preserveOrder: true,
-      choiceNoun: 'declared names'});
-    const name = h('input', {class: 'input', 'aria-label': `Exact name for ${label}`});
-    body.append(h('div', {class: 'wb-button-row'},
-      h('button', {class: 'button small', type: 'button', onClick: () => {
-        try { picker.setChoices(choices(ctx?.formDraft?.() || documentValue)); }
-        catch (fault) { ctx?.notify?.error?.(fault.message); }
-      }}, 'Refresh choices'), name,
-      h('button', {class: 'button small', type: 'button', onClick: () => {
-        if (name.value.trim()) { picker.add(name.value.trim()); name.value = ''; }
-      }}, 'Add exact name')), picker.element);
-    return {element, read: picker.read};
-  }
-  if (subset?.kind === 'enum-subset' && (initial === undefined || isFill(initial)
-      || Array.isArray(initial) && initial.every(value => typeof value === 'string') && new Set(initial).size === initial.length)) {
-    const offered = subset.choices || resolve(spec.items, definitions).enum;
-    const picker = subsetChips({label, choices: offered.map(id => ({id, label: id})),
-      initial: Array.isArray(initial) ? initial : [], choiceNoun: 'choices', preserveOrder: true});
-    body.append(picker.element);
-    return {element, read: picker.read};
-  }
   const branches = spec.oneOf || spec.anyOf;
   if (branches && depth < 12) {
     const choice = h('select', {class: 'input', 'aria-label': `${label} value kind`}, branches.map((branch, index) => {
@@ -407,7 +218,8 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
     choice.value = String(Math.max(0, index));
     const slot = h('div', {}); let nested;
     const refresh = () => {
-      nested = control(branches[Number(choice.value)], definitions, label, documentValue, initial, depth + 1, ctx, path);
+      nested = control(branches[Number(choice.value)], definitions, label, documentValue, initial, depth + 1,
+        spec['x-studio-guide'] ? {...ctx, feedbackAt: path} : ctx, path);
       mount(slot, nested.element);
     };
     choice.addEventListener('change', refresh); refresh(); body.append(choice, slot);
@@ -415,7 +227,8 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
   }
   if (spatialField(spec)) {
     const input = spatialInput({label, value: isFill(initial) ? undefined : initial, 'data-spatial-path': path});
-    body.append(input.element);
+    body.append(ctx?.expressionCatalogue ? expressionTools({input: input.element, label,
+      expected: expressionType(spec), catalogue: ctx.expressionCatalogue}) : input.element);
     return {element, read: () => input.element.value === '' ? marker(spec, label) : input.read()};
   }
   if (spec.type === 'object' && spec.properties && depth < 12) {
@@ -428,18 +241,18 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
       const enabled = h('input', {type: 'checkbox', checked: required || Object.hasOwn(initial || {}, key)
         || ['reader-selection', 'blocks', 'line'].includes(resolve(value, definitions)['x-studio-control']?.kind),
         disabled: required, 'aria-label': `Include ${label}.${key}`});
-      const nested = control(value, definitions, `${label}.${key}`, documentValue, initial?.[key], depth + 1, ctx, `${path}/${escapeSegment(key)}`);
+      const fieldLabel = `${label}.${key}`, fieldPath = `${path}/${escapeSegment(key)}`;
+      const fieldSchema = resolve(value, definitions);
+      const correction = required ? null : correctionHelp(fieldSchema['x-studio-guide'], fieldLabel, ctx,
+        {path: fieldPath, provider: ctx?.guidanceProvider});
+      const nested = control(value, definitions, fieldLabel, documentValue, initial?.[key], depth + 1,
+        correction ? {...ctx, feedbackAt: fieldPath} : ctx, fieldPath);
       nested.element.hidden = !enabled.checked;
       enabled.addEventListener('change', () => { nested.element.hidden = !enabled.checked; });
-      if (path === '/options' && ctx?.optionReaders) {
-        ctx.optionReaders.set(key, () => enabled.checked ? nested.read() : undefined);
-        const update = () => ctx.inputListeners?.forEach(listener => listener());
-        enabled.addEventListener('change', update);
-        nested.element.addEventListener('change', update);
-      }
       return {key, enabled, nested, row: h('div', {class: 'operation-option'},
-        required ? null : h('label', {}, enabled, ` Include ${resolve(value, definitions).title || key}${Object.hasOwn(resolve(value, definitions), 'default')
-          ? ` (default: ${JSON.stringify(resolve(value, definitions).default)})` : ''}`), nested.element)};
+        required ? null : h('div', {class: 'operation-field-label'},
+          h('label', {}, enabled, ` Include ${fieldSchema.title || key}${Object.hasOwn(fieldSchema, 'default')
+            ? ` (default: ${JSON.stringify(fieldSchema.default)})` : ''}`), correction), nested.element)};
     });
     if (depth === 0) {
       element.querySelector('.operation-field-label').hidden = true;
@@ -469,144 +282,15 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
         row.nested.element.replaceWith(next.element); row.nested = next; row.enabled.checked = true;
       }
     }}, 'Place line endpoints…'));
-    const read = () => Object.fromEntries(controls.filter(({enabled}) => enabled.checked)
-      .map(({key, nested}) => [key, nested.read()]).filter(([, value]) => value !== undefined));
-    const authoring = spec['x-studio-guide']?.authoring;
-    if (authoring?.naming && ctx?.suggestAt === path) {
-      const identity = authoring.identityField || (spec.properties.id ? 'id' : 'name');
-      const input = controls.find(({key}) => key === identity)?.nested.element.querySelector('input.input');
-      if (input) {
-        const operation = label.split('.').at(-1).replace(/\[\d+\]$/, '');
-        const item = {operation, authoring, maxNameLength: resolve(spec.properties[identity], definitions).maxLength};
-        let overridden = false;
-        input.addEventListener('input', () => { overridden = true; });
-        const suggest = () => {
-          if (overridden) return;
-          try {
-            const used = ctx.siblingNames(identity, authoring);
-            const name = suggestedName(item, read(), used);
-            if (name) input.value = name;
-          } catch { /* Keep the previous suggestion while a setting is incomplete. */ }
-        };
-        for (const event of ['input', 'change', 'click']) body.addEventListener(event, suggest);
-        suggest();
-      }
-    }
-    return {element, read};
+    return {element, read: () => Object.fromEntries(controls.filter(({enabled}) => enabled.checked)
+      .map(({key, nested}) => [key, nested.read()]).filter(([, value]) => value !== undefined))};
   }
-  const bulkValues = ctx?.draftSelection && spec.maxItems > 128 && subset?.kind !== 'file-subset';
-  if (spec.type === 'array' && spec.items && depth < 12 && !bulkValues) {
+  if (spec.type === 'array' && spec.items && depth < 12) {
     const rows = []; const list = h('div', {});
-    const memberSpec = resolve(spec.items, definitions);
-    const variants = (memberSpec.oneOf || memberSpec.anyOf || [memberSpec])
-      .map(branch => resolve(branch, definitions)).filter(branch => {
-        const policy = branch['x-studio-guide']?.authoring;
-        const when = policy?.when;
-        return policy?.multiMode && (!when || when.scope === 'member' || when.values.includes(atPointer(documentValue, when.path)));
-      });
-    const variantFor = value => {
-      if (!value) return null;
-      const candidates = variants.filter(branch => {
-        const when = branch['x-studio-guide'].authoring.when;
-        if (when?.scope === 'member' && !when.values.includes(atPointer(value, when.path))) return false;
-        return Object.entries(branch.properties).every(([key, schema]) => {
-          if (Object.hasOwn(schema, 'const')) return Object.is(value[key], schema.const);
-          return !schema.enum || value[key] === undefined || schema.enum.some(choice => Object.is(value[key], choice));
-        });
-      });
-      return candidates.length <= 1 ? candidates[0] : candidates.find(
-        branch => !validate({...branch, $defs: definitions}, authoringLiteral(value)).length);
-    };
-    const peerNames = (authoring, identity) => {
-      if (!authoring.identityPeers?.length) return [];
-      const pointer = (ctx.formPointer?.() || '') + path.slice(0, path.lastIndexOf('/'));
-      const parent = atPointer(ctx.formDraft?.() || documentValue, pointer);
-      return authoring.identityPeers.flatMap(key => Array.isArray(parent?.[key]) ? parent[key].map(member => member?.[identity]) : []);
-    };
-    async function configureInstances(current) {
-      const members = read(), index = rows.indexOf(current), start = members[index];
-      const branch = variantFor(start);
-      if (!branch) throw Error('Complete the member settings before creating several instances.');
-      const authoring = branch['x-studio-guide'].authoring;
-      const identity = authoring.identityField ?? (branch.properties.id ? 'id' : 'name');
-      if (identity && typeof start?.[identity] !== 'string') throw Error('Choose a Name for the starting member.');
-      const memberName = start.kind || spec['x-studio-item-label'] || label.split('.').at(-1);
-      const item = {operation: memberName, authoring,
-        maxNameLength: resolve(branch.properties[identity], definitions).maxLength};
-      const value = !identity || identity === 'id' ? start : {...start, id: start[identity]};
-      const names = identity ? members.map(member => ({id: member?.[identity]})) : [];
-      const memberPointer = (ctx.formPointer?.() || '') + path + '/' + index;
-      const memberValue = identity && identity !== 'id'
-        ? ({id, ...member}) => ({...member, [identity]: id}) : member => member;
-      names.push(...peerNames(authoring, identity).map(id => ({id})));
-      const multi = multiMode({item, documentValue: {nodes: names}, existing: {pointer: `/nodes/${index}`, value},
-        readShared: () => value,
-        selectionControl: (field, seed, title, readRow, scope) => {
-          const fieldSchema = field.path.slice(1).split('/').reduce(
-            (schema, key) => resolve(schema, definitions).properties[key], branch);
-          const formDraft = () => replacing(ctx.formDraft?.() || documentValue, memberPointer, memberValue(readRow()));
-          const formChanges = scope.formChanges ||= new Set();
-          return control(fieldSchema, definitions, title, formDraft(), seed, depth + 1,
-            {...ctx, formPointer: () => memberPointer, formDraft, formChanges, pickValue: null, draftSelection: true}, field.path);
-        }});
-      const error = h('p', {class: 'operation-error', role: 'alert'});
-      const result = await openDialog({title: `${memberName} instances`, className: 'operation-dialog multi-mode-active',
-        wide: true, enterSubmits: false, content: () => {
-          queueMicrotask(multi.activate);
-          return h('div', {class: 'operation-wizard multi-mode-active'}, multi.element, error);
-        }, actions: [{label: 'Cancel', run: () => null}, {label: 'Use instances', primary: true, run: () => {
-          try {
-            if (!multi.active) return false;
-            const selected = multi.read().map(memberValue);
-            if (spec.maxItems !== undefined && members.length + selected.length - 1 > spec.maxItems)
-              throw Error(`This collection can contain at most ${spec.maxItems} members.`);
-            const diagnostics = selected.flatMap((member, i) =>
-              validate({...branch, $defs: definitions}, authoringLiteral(member))
-                .map(issue => `Instance ${i + 1} ${issue.pointer}: ${issue.message}`));
-            if (diagnostics.length) { error.textContent = diagnostics.join('\n'); return false; }
-            const resultingMembers = members.map((member, i) => i === index ? selected[0] : member).concat(selected.slice(1));
-            for (const pointer of item.authoring.uniqueFields || []) {
-              const literals = resultingMembers.map(member => atPointer(member, pointer))
-                .filter(value => typeof value === 'string' || typeof value === 'number');
-              if (new Set(literals).size !== literals.length) {
-                const field = item.authoring.instanceFields.find(field => field.path === pointer);
-                throw Error(`Each ${field.label} must be distinct in this collection.`);
-              }
-            }
-            return selected;
-          } catch (fault) { error.textContent = fault.message; return false; }
-        }}]});
-      if (!result || !body.isConnected) return;
-      if (authoring.multiMode.validatePlan) ctx.requirePlan();
-      members[index] = result[0];
-      members.push(...result.slice(1));
-      rows.length = 0; mount(list); members.forEach(add);
-      body.dispatchEvent(new Event('change', {bubbles: true}));
-    }
     const add = (seed) => {
-      const index = rows.length, pointer = `${path}/${index}`;
-      const memberContext = seed === undefined && ctx ? {...ctx, suggestAt: pointer, siblingNames: (identity, authoring) => {
-        const names = new Set(peerNames(authoring, identity));
-        rows.forEach((row, position) => {
-          if (position === index) return;
-          try { names.add(row.nested.read()?.[identity]); } catch { /* Another member is incomplete. */ }
-        });
-        return names;
-      }} : ctx;
-      const nested = control(spec.items, definitions, `${label}[${index}]`, documentValue, seed, depth + 1, memberContext, pointer);
-      const row = {nested, synthetic: seed === undefined}; rows.push(row);
-      const siblings = variants.length ? h('button', {class: 'button small', type: 'button', hidden: true,
-        onClick: () => ctx.call(() => configureInstances(row), {title: 'Could not configure instances'})},
-        'Create sibling instances…') : null;
-      if (siblings) {
-        const update = () => {
-          try { siblings.hidden = !variantFor(nested.read()); }
-          catch { siblings.hidden = true; }
-        };
-        nested.element.addEventListener('change', update);
-        update();
-      }
-      const element = h('div', {class: 'operation-array-item'}, nested.element, siblings,
+      const nested = control(spec.items, definitions, `${label}[${rows.length}]`, documentValue, seed, depth + 1, ctx, `${path}/${rows.length}`);
+      const row = {nested}; rows.push(row);
+      const element = h('div', {class: 'operation-array-item'}, nested.element,
         h('button', {class: 'button quiet small', type: 'button', onClick: () => {
           // Rebuild survivors with their current index so value/expression
           // pickers cannot bind to a removed row's destination.
@@ -619,22 +303,8 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
     };
     if (Array.isArray(initial)) initial.forEach(add);
     else for (let i = 0; i < (spec.minItems || 0); i++) add();
-    const fileType = spec['x-studio-control']?.kind === 'file-subset' ? resolve(spec.items, definitions) : null;
-    const read = () => rows.map(({nested}) => nested.read());
-    if (fileType) {
-      body.append(fileSubsetBrowser(ctx, label, fileType['x-studio-file']?.extensions || [],
-        () => read().find(value => typeof value === 'string') || '',
-        files => {
-          if (!body.isConnected) return;
-          // A generated minimum row is a placeholder until the user sets it.
-          const authored = read().filter((value, index) => !rows[index].synthetic || !isFill(value));
-          const selection = files.filter(file => !authored.includes(file));
-          rows.length = 0; mount(list); [...authored, ...selection].forEach(add);
-          body.dispatchEvent(new Event('change', {bubbles: true}));
-        }));
-    }
     body.append(list, h('button', {class: 'button small', type: 'button', onClick: () => add()}, spec['x-studio-item-label'] ? `Add ${spec['x-studio-item-label']}` : `Add ${label} item`));
-    return {element, read};
+    return {element, read: () => rows.map(({nested}) => nested.read())};
   }
   if (spec.enum || spec.type === 'boolean') {
     const values = spec.enum || [true, false];
@@ -665,15 +335,11 @@ function literalControl(raw, definitions, label, documentValue, seed, depth = 0,
 }
 
 export async function configureOperation(ctx, item, definitions, getDocument, getSpatialContext, options = {}) {
-  if (!options.existing && item.collectionLimit && !/[{}]/.test(item.collectionLimit.path))
-    assertCollectionCapacity(item.collectionLimit, getDocument());
   const documentValue = structuredClone(getDocument());
   const base = options.variableSnapshot?.base || '';
   const originalRoot = options.variableSnapshot?.root || documentValue;
   let stagedRoot = structuredClone(originalRoot);
-  let planRequired = false;
   const localDocument = () => atPointer(stagedRoot, base);
-  const draftIsCurrent = () => equal(getDocument(), documentValue);
   // The picker stages metadata in any scope; the synthetic operation only exists
   // for destination-schema checking until the Add form is committed.
   const copyMetadata = root => {
@@ -687,7 +353,7 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     if (Object.hasOwn(root, 'parameters')) stagedRoot.parameters = structuredClone(root.parameters);
   };
   const existing = options.existing || null;
-  const collection = ['/nodes/-', '/scenes/-'].includes(item.at) ? item.at.slice(0, -2) : null;
+  const guidanceProvider = ctx.store.get().adaptors.find(adaptor => adaptor.routes.includes(documentValue?.version))?.id;
   const seed = existing ? structuredClone(existing.value) : initialOperation(item, documentValue, options.selected, options.operationKinds);
   const withNode = node => existing ? replacing(documentValue, existing.pointer, node)
     : {...documentValue, nodes: [...(documentValue.nodes || []), node]};
@@ -702,9 +368,11 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     },
     subscribe(listener) { blockListeners.add(listener); return () => blockListeners.delete(listener); },
   };
-  ctx = {...ctx, getSpatialContext, operationKinds: options.operationKinds, existing: Boolean(existing),
-    requirePlan: () => { planRequired = true; },
-    usedNames: instanceNames(documentValue, collection || '/nodes'), visibilityListeners: new Set(), inputReaders: new Map(), optionReaders: new Map(), inputListeners: [], blockChoices};
+  const blocked = /^\/nodes\/\d+$/.test(existing?.pointer) ? dependentNodes(documentValue, existing.value.id) : null;
+  const inputChoices = blocked ? {...documentValue, nodes: documentValue.nodes.filter(node => !blocked.has(node?.id))} : documentValue;
+  ctx = {...ctx, inputChoices, guidanceProvider, getSpatialContext, operationKinds: options.operationKinds, existing: Boolean(existing),
+    expressionCatalogue: () => loadExpressionCatalogue(ctx.api, stagedRoot, base),
+    usedNames: identityPool(documentValue), visibilityListeners: new Set(), inputReaders: new Map(), inputListeners: [], blockChoices};
   const reader = Boolean(item.schema['x-studio-prepare']);
   const shared = reader ? null : options.caseData || null;
   if (reader || shared) ctx.caseNames = {
@@ -744,24 +412,14 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     const target = (existing?.pointer || fillPath(item.at)).split('/appearances')[0].split('/visible')[0];
     return atPointer(documentValue, target + (pointer || '') + '/visible') || {};
   };
-  if (seed.id) ctx.usedNames.add(seed.id);
+  if (seed?.id) ctx.usedNames.add(seed.id);
   ctx.inspectReader = async live => {
     const node = form.read();
     const provider = ctx.store.get().adaptors.find(a => a.routes.includes(documentValue.version))?.id;
     const input = inspectionInput(stagedRoot, withNode(node), base);
     if (!live) return ctx.api.post('/api/peek-input', {provider, input, node: node.id});
+    if (ctx.canAuthor && !ctx.canAuthor()) throw Error('This input is read-only.');
     const request = await ctx.api.post('/api/inspect-input', {provider, input, node: node.id, prepare: true});
-    return (await ctx.api.waitForJob(request.job)).result;
-  };
-  const readerConstructors = Object.entries(item.bindings || {}).filter(([, binding]) => binding.constructor)
-    .map(([key]) => key);
-  ctx.readerChoiceScope = () => JSON.stringify(readerConstructors.map(key => ctx.optionReaders.get(key)?.()));
-  ctx.inspectOwnReader = async (node = form.read()) => {
-    const provider = ctx.store.get().adaptors.find(a => a.routes.includes(documentValue.version))?.id;
-    if (JSON.stringify(getDocument()) !== JSON.stringify(documentValue))
-      throw Error('The pipeline changed. Reopen this form to inspect the reader.');
-    const input = inspectionInput(stagedRoot, withNode(node), base);
-    const request = await ctx.api.post('/api/inspect-input', {provider, input, node: node.id});
     return (await ctx.api.waitForJob(request.job)).result;
   };
   let inspection = Promise.resolve(); const cache = new Map();
@@ -772,6 +430,7 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     if (refresh) cache.delete(key);
     if (!cache.has(key)) {
       const result = inspection.catch(() => {}).then(async () => {
+        if (ctx.canAuthor && !ctx.canAuthor()) throw Error('This input is read-only.');
         const provider = ctx.store.get().adaptors.find(adaptor => adaptor.routes.includes(documentValue?.version))?.id;
         const request = await ctx.api.post('/api/inspect-input', {provider, input: inspectionInput(stagedRoot, documentValue, base), node, port});
         return (await ctx.api.waitForJob(request.job)).result;
@@ -807,25 +466,9 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     selectors.push({target, select}); targets.append(h('label', {}, target.label, select));
   }
   refresh();
-  const formPointer = () => {
-    const pointer = existing?.pointer || fillPath(item.at);
-    if (!pointer.endsWith('/-')) return pointer;
-    const collection = pointer.slice(0, -2);
-    return `${collection}/${(atPointer(documentValue, collection) || []).length}`;
-  };
-  const makeForm = () => {
-    const formChanges = new Set();
-    const rendered = control(item.schema, definitions, item.operation || item.title, documentValue,
-      item.editTarget ? existing?.value || atPointer(documentValue, fillPath(item.at)) || {} : Object.keys(seed).length ? seed : undefined,
-      0, {...ctx, formPointer, formChanges, formDraft: () => replacing(documentValue, formPointer(), form.read()),
-        ...(item.editTarget ? {appearanceNode: existing?.pointer.split('/').at(-1).replaceAll('~1','/').replaceAll('~0','~') || selections.node} : {})});
-    const notifyChanges = () => {
-      for (const listener of formChanges) if (!listener()) formChanges.delete(listener);
-    };
-    rendered.element.addEventListener('input', notifyChanges);
-    rendered.element.addEventListener('change', notifyChanges);
-    return rendered;
-  };
+  const makeForm = () => control(item.schema, definitions, item.operation || item.title, documentValue,
+    item.editTarget ? existing?.value ?? atPointer(documentValue, fillPath(item.at)) ?? {} : existing || Object.keys(seed).length ? seed : undefined,
+    0, {...ctx, ...(item.editTarget ? {appearanceNode: existing?.pointer.split('/').at(-1).replaceAll('~1','/').replaceAll('~0','~') || selections.node} : {})});
   form = makeForm();
   const referenceBody = h('div', {class: 'operation-reference'});
   const reference = item.operation ? h('details', {class: 'operation-about'}, h('summary', {}, '? Operation reference'), referenceBody) : null;
@@ -879,6 +522,7 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
         onClick: () => ctx.call(async () => {
           previewState.textContent = 'Loading selected reader data…';
           try {
+            if (ctx.canAuthor && !ctx.canAuthor()) throw Error('This input is read-only.');
             const node = form.read(), input = inspectionInput(stagedRoot, withNode(node), base);
             const provider = ctx.store.get().adaptors.find(a => a.routes.includes(documentValue.version))?.id;
             const request = await ctx.api.post('/api/inspect-input', {provider, input, node: node.id, geometry: true});
@@ -896,12 +540,11 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
   const fileInput = form.element.querySelector(`[aria-label="${CSS.escape(root + '.options.file')}"]`);
   let assigned = nameInput?.value;
   let userNamed = options.userNamed ?? Boolean(existing);
-  const lockedName = options.lockName ?? (typeof existing?.value?.id === 'string');
-  const savedName = lockedName ? existing?.value.id : undefined;
-  if (lockedName && nameInput) {
+  if (options.lockName && nameInput) {
     nameInput.readOnly = true;
-    nameInput.title = savedNameHelp;
-    nameInput.closest('.operation-field').querySelector('.operation-field-description').textContent = savedNameHelp;
+    const note = 'Saved instance Names are fixed in multi-mode to preserve their identity and any references.';
+    nameInput.title = note;
+    nameInput.closest('.operation-field').querySelector('.operation-field-description').textContent = note;
   }
   nameInput?.addEventListener('input', () => { userNamed = true; });
   const suggest = () => {
@@ -968,12 +611,14 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     };
     input.addEventListener('input', update);
     input.addEventListener('change', update);
+    const control = !choices && spatialField(field) ? expressionTools({input, label: field.label || field.$fill,
+      expected: expressionType(field), catalogue: ctx.expressionCatalogue}) : input;
     return h('div', {class: 'operation-final-field'}, h('strong', {}, field.label || field.$fill),
-      h('small', {class: 'wb-help mono'}, pointer), input, list,
+      h('small', {class: 'wb-help mono'}, pointer), control, list,
       field.type === 'path' ? inputBrowser(ctx, input, field.label || field.$fill) : null, state);
   };
   const multiPolicy = item.authoring?.multiMode;
-  const multi = multiPolicy && collection && !options.disableMultiMode ? multiMode({item, documentValue, existing,
+  const multi = multiPolicy && item.at === '/nodes/-' && !options.disableMultiMode ? multiMode({item, documentValue, existing,
     existingGroup: options.existingGroup, groupStartingValue: options.groupStartingValue,
     readShared: () => answered(form.read()), isUserNamed: () => userNamed,
     onActivate: () => {
@@ -990,39 +635,18 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
       for (const child of settingsStep.children) if (child !== multi.element) child.hidden = true;
       finalStep.hidden = true;
     },
-    selectionControl: (field, value, label, readRow, scope) => {
-      const [, group, key] = field.path.split('/');
-      const schema = field.path.slice(1).split('/').reduce(
-        (owner, property) => resolve(owner, definitions).properties[property], item.schema);
-      if (!scope.context) {
-        const row = readRow();
-        scope.context = {...ctx, pickValue: null, draftSelection: true, inputListeners: [],
-          optionReaders: new Map(Object.keys(row.options || {}).map(key => [key, () => readRow().options?.[key]])),
-          inspectOwnReader: () => ctx.inspectOwnReader(readRow()),
-          readerChoiceScope: () => JSON.stringify(readerConstructors.map(key => readRow().options?.[key])),
-          inputReaders: new Map(Object.keys(row.inputs || {}).map(port => [port, () => readRow().inputs?.[port]]))};
-      }
-      const rowContext = scope.context;
-      let choicesDocument = documentValue;
-      if (collection === '/nodes' && group === 'inputs') {
-        const nodes = documentValue.nodes || [];
-        const index = nodes.findIndex(node => node.id === readRow().id);
-        if (index !== -1) choicesDocument = {...documentValue, nodes: item.inputOrder === 'preceding'
-          ? nodes.slice(0, index) : nodes.filter((_, i) => i !== index)};
-      }
-      const rendered = control(schema, definitions, label, choicesDocument, value, 1, rowContext, field.path);
-      if (collection === '/nodes' && group === 'options') {
-        rowContext.optionReaders.set(key, rendered.read);
-        rendered.element.addEventListener('change', () => rowContext.inputListeners.forEach(listener => listener()));
-      }
-      return rendered;
+    selectionControl: (value, label, row) => {
+      const option = multiPolicy.path.split('/').at(-1);
+      const schema = resolve(item.schema.properties.options, definitions).properties[option];
+      const rowContext = {...ctx, pickValue: null, draftSelection: true, inputListeners: [], inputReaders: new Map(Object.entries(row.inputs || {})
+        .map(([port, reference]) => [port, () => reference]))};
+      return control(schema, definitions, label, documentValue, value, 1, rowContext, multiPolicy.path);
     },
     rowProperties: async (value, state) => {
       const original = state.original && (options.existingGroup?.find(member => member.value.id === value.id) || existing);
-      const siblings = atPointer(localDocument(), collection) || [];
-      const pointer = original ? original.pointer : `${collection}/${siblings.length}`;
+      const pointer = original ? original.pointer : `/nodes/${(localDocument().nodes || []).length}`;
       const snapshot = original ? replacing(localDocument(), pointer, value)
-        : replacing(localDocument(), collection, [...siblings, value]);
+        : {...localDocument(), nodes: [...(localDocument().nodes || []), value]};
       const root = replacing(stagedRoot, base, snapshot);
       const configured = await configureOperation(ctx, item, definitions, () => snapshot, getSpatialContext, {
         existing: {pointer, value}, variableSnapshot: {base, root}, caseData: ctx.caseNames,
@@ -1075,7 +699,9 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
   const recount = () => { clearTimeout(counting); counting = setTimeout(countPending, 250); };
   for (const type of ['input', 'change', 'click']) settingsStep.addEventListener(type, recount);
   finalStep.addEventListener('input', recount);
-  mount(settingsStep, h('p', {class: 'operation-intro'}, item.description),
+  mount(settingsStep, h('div', {class: 'operation-field-label'},
+    h('p', {class: 'operation-intro'}, item.description),
+    correctionHelp(item.guidance, item.title, ctx, {provider: guidanceProvider})),
     h('button', {type: 'button', class: 'button small', onClick: () => ctx.call(() => manageVariables(ctx, {
       root: stagedRoot, base, label: base ? 'Workflow values · shared changes save together with the new operation.'
         : 'This adaptor input · changes are added with the operation.', commit: async value => { stagedRoot = value; },
@@ -1088,10 +714,10 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     h('details', {class: 'operation-about'}, h('summary', {}, 'About this operation'),
       item.nativeDescription && !sameExplanation(item.nativeDescription, item.description)
         ? h('p', {class: 'wb-help'}, 'Application documentation: ', item.nativeDescription) : null,
-      conceptHelp(item.guidance, item.title, ctx, {shown: item.description, correction: false}),
+      conceptHelp(item.guidance, item.title, ctx, {shown: item.description}),
       item.requirements?.length ? h('details', {}, h('summary', {}, 'Application conventions and prerequisites'),
         h('ul', {}, item.requirements.map(text => h('li', {}, text)))) : null),
-    reference, correctionHelp(item.guidance, item.title, ctx));
+    reference);
   const wizard = h('div', {class: ['operation-wizard', expert && 'expert']},
     h('div', {class: 'operation-top'}, navigations[0], caseTools,
       expert ? h('button', {class: 'button quiet small', type: 'button', 'aria-label': 'Show or hide the help text',
@@ -1101,7 +727,7 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
   showStep('settings');
   if (existing) targets.hidden = true;
   const title = options.returnToMultiMode ? `Properties · ${seed.id}`
-    : `${existing ? `Edit ${seed.id || item.title}` : `Add ${item.title}`}${multi ? ' · Single instance' : ''}`;
+    : `${existing ? `Edit ${seed?.id || item.title}` : `Add ${item.title}`}${multi ? ' · Single instance' : ''}`;
   const dialogResult = openDialog({title, wide: true,
     enterSubmits: false, className: 'operation-dialog',
     content: wizard,
@@ -1118,8 +744,8 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
           const multiple = multi?.active ? multi.read() : null;
           const value = answered(multiple ? multiple[0] : form.read());
           let metadata;
-          if (!existing && reader && typeof value.options?.file === 'string') {
-            const inspected = inspectionInput(stagedRoot, withNode(value), base);
+          const inspected = inspectionInput(stagedRoot, withNode(value), base);
+          if (!existing && item.schema['x-studio-prepare'] && typeof inspected.nodes.find(node => node.id === value.id)?.options?.file === 'string') {
             const provider = ctx.store.get().adaptors.find(a => a.routes.includes(documentValue.version))?.id;
             try {
               metadata = await ctx.api.post('/api/peek-input', {provider, input: inspected, node: value.id});
@@ -1138,29 +764,29 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
   return answer && options.returnAuthoringState ? {...answer, authoringState: {userNamed}} : answer;
   async function finish(value, multiple = null) {
     const values = multiple ? multiple.map(answered) : [value];
-    const collectionLimit = item.collectionLimit ? {...item.collectionLimit, path: fillPath(item.collectionLimit.path)} : undefined;
-    if (!existing && collectionLimit && !/[{}]/.test(collectionLimit.path))
-      assertCollectionCapacity(collectionLimit, getDocument(), values.length);
-    if (!draftIsCurrent()) {
+    if (getDocument() !== documentValue && JSON.stringify(getDocument()) !== JSON.stringify(documentValue)) {
       error.textContent = 'The input changed while configuring this operation. Reopen it to select current targets.'; return false;
     }
     if (!existing && selectors.some(({select}) => !select.value)) {
       error.textContent = 'Add the target scene, image or node first.'; return false;
     }
-    if (!multiple && typeof savedName === 'string' && value.id !== savedName) {
-      error.textContent = 'A saved Name cannot be changed in Settings.'; return false;
-    }
-    if (!multiple && collection && typeof value.id === 'string') {
-      const used = instanceNames(documentValue, collection);
+    if (!multiple && item.at === '/nodes/-' && typeof value.id === 'string') {
+      const used = identityPool(documentValue);
       if (existing) used.delete(existing.value.id);
       if (used.has(value.id)) { error.textContent = `Name ${value.id} is already in use. Choose another Name.`; return false; }
     }
     const at = existing ? existing.pointer : fillPath(item.at);
     const parent = at.slice(0, at.lastIndexOf('/'));
+    const siblings = atPointer(localDocument(), parent);
+    if (parent.startsWith('/scenes') && Array.isArray(siblings) && typeof value?.id === 'string'
+        && siblings.some((sibling, index) => sibling?.id === value.id && existing?.pointer !== `${parent}/${index}`)) {
+      error.textContent = `Name ${value.id} is already in use here. Choose another Name.`;
+      return false;
+    }
     let target = at.endsWith('/-') ? `${parent}/${(atPointer(localDocument(), parent) || []).length}` : at;
     let draft = localDocument();
     draft = at.endsWith('/-') ? replacing(draft, parent, [...(atPointer(draft, parent) || []), value]) : replacing(draft, target, value);
-    if (multiple) draft = applyRows(localDocument(), values, existing, options.existingGroup, item.authoring.identityStyle, collection);
+    if (multiple) draft = applyRows(localDocument(), values, existing, options.existingGroup);
     const authored = replacing(stagedRoot, base, draft);
     async function checked(value, path = '') {
       if (expressionValue(value)) {
@@ -1186,7 +812,7 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     const originalTarget = target;
     for (const [index, row] of values.entries()) {
       target = options.existingGroup?.[index]?.pointer || (index === 0 ? originalTarget
-        : `${collection}/${(atPointer(localDocument(), collection) || []).length + index - (options.existingGroup?.length || (existing ? 1 : 0))}`);
+        : `/nodes/${(localDocument().nodes || []).length + index - (options.existingGroup?.length || (existing ? 1 : 0))}`);
       try { literal = await checked(row); }
       catch (fault) { error.textContent = fault.message; return false; }
       const diagnostics = validate({...item.schema, $defs: definitions}, literal);
@@ -1194,16 +820,6 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
         error.textContent = diagnostics.map((item) => `${multiple ? `Element ${index + 1} ` : ''}${item.pointer || '/'}: ${item.message}`).join('\n');
         return false;
       }
-    }
-    if (collectionLimit) assertCollectionCapacity(collectionLimit, draft, 0);
-    if (planRequired || multiple && multiPolicy.validatePlan) {
-      const scope = options.validationScope;
-      const input = !base && scope?.base && scope.root ? replacing(scope.root, scope.base, draft) : authored;
-      const provider = ctx.store.get().adaptors.find(adaptor => adaptor.routes.includes(input.version))?.id;
-      if (!provider) throw Error('The host planner for this input is unavailable.');
-      const result = await ctx.api.post('/api/validate', {provider, source: JSON.stringify(input), format: 'json'});
-      if (!draftIsCurrent()) throw Error('The input changed while checking instances. Reopen the settings to use the current input.');
-      if (!result.valid) throw Error(result.diagnostics.map(fault => `${fault.location}: ${fault.message}`).join('\n'));
     }
     const fields = Object.fromEntries(markers(values).map(({marker}) => [marker.$fill,
       Object.fromEntries(Object.entries(marker).filter(([key]) => key !== '$fill'))]));
@@ -1213,10 +829,9 @@ export async function configureOperation(ctx, item, definitions, getDocument, ge
     const outsideChanged = !equal(replacing(stagedRoot, base, documentValue), originalRoot);
     const removed = [...GROUPS, 'sweeps'].some(group => documentValue[group] !== undefined && staged[group] === undefined);
     const authoringGroup = multiple ? {authoringGroup: multi.provenance()} : {};
-    if (existing) return {id: item.id, title: item.title, fields, ...authoringGroup, replace: multiple
-      ? {pointer: collection, value: atPointer(draft, collection)} : {pointer: existing.pointer, value},
+    if (existing) return {id: item.id, title: item.title, fields, ...authoringGroup, replace: multiple ? {pointer: '/nodes', value: draft.nodes} : {pointer: existing.pointer, value},
       inserts: additions, ...(outsideChanged || removed ? {variableRoot: stagedRoot} : {})};
-    return {id: item.id, title: item.title, fields, ...authoringGroup, ...(collectionLimit ? {collectionLimit} : {}), inserts: [...additions, {at: fillPath(item.at), values}],
+    return {id: item.id, title: item.title, fields, ...authoringGroup, inserts: [...additions, {at: fillPath(item.at), values}],
       ...(outsideChanged || removed ? {variableRoot: stagedRoot} : {})};
   }
 }

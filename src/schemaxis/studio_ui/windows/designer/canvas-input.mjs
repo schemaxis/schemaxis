@@ -49,6 +49,7 @@ export function installInput(ctx, model, canvas, handlers) {
   }
 
   function startConnecting(operation, port, point, keyboard = false) {
+    if (!model.writable()) return;
     const source = outputPort(operation, port);
     if (!source) {
       return;
@@ -127,7 +128,7 @@ export function installInput(ctx, model, canvas, handlers) {
       return;
     }
     const port = event.target.closest('.dz-port');
-    if (port && port.dataset.side === 'outputs') {
+    if (model.writable() && port && port.dataset.side === 'outputs') {
       event.preventDefault();
       startConnecting(port.dataset.node, port.dataset.port, worldPoint(event));
       gesture = {type: 'wire'};
@@ -148,6 +149,7 @@ export function installInput(ctx, model, canvas, handlers) {
       if (!ids.includes(id)) {
         model.select({kind: 'nodes', ids: [id]});
       }
+      if (!model.writable()) return;
       const positions = model.store.get().positions;
       gesture = {type: 'drag', start: point, moved: false, id,
         origins: Object.fromEntries(moving.map((item) => [item, {...positions[item]}]))};
@@ -268,6 +270,7 @@ export function installInput(ctx, model, canvas, handlers) {
   }
 
   function nudge(dx, dy) {
+    if (!model.writable()) return;
     const ids = selectedIds();
     if (!ids.length) {
       return;
@@ -283,6 +286,7 @@ export function installInput(ctx, model, canvas, handlers) {
   }
 
   function onPortKey(event, port) {
+    if (!model.writable()) return;
     const connecting = model.store.get().connecting;
     if (port.dataset.side === 'outputs' && !connecting) {
       startConnecting(port.dataset.node, port.dataset.port, null, true);
@@ -381,6 +385,7 @@ export function installInput(ctx, model, canvas, handlers) {
   }
 
   function onDragOver(event) {
+    if (!model.writable()) return;
     if (event.dataTransfer && [...event.dataTransfer.types].includes(ADAPTOR_MIME)) {
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
@@ -389,6 +394,7 @@ export function installInput(ctx, model, canvas, handlers) {
   }
 
   function onDrop(event) {
+    if (!model.writable()) return;
     element.classList.remove('drop-target');
     const adaptor = event.dataTransfer && event.dataTransfer.getData(ADAPTOR_MIME);
     if (!adaptor) {

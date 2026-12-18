@@ -68,7 +68,8 @@ export const ENVIRONMENT = {...process.env, PYTHONPATH: [join(REPOSITORY, 'src')
 
 /** Start Studio from the source interpreter, or from the supplied installed entry point. */
 export async function startStudio({executable, cwd = REPOSITORY, env = ENVIRONMENT} = {}) {
-  const args = executable ? ['--no-browser'] : ['-B', '-m', 'schemaxis_studio', '--no-browser'];
+  const options = ['--preview', '--no-browser'];
+  const args = executable ? options : ['-B', '-m', 'schemaxis_studio', ...options];
   const server = spawn(executable || PYTHON, args, {
     cwd,
     env,

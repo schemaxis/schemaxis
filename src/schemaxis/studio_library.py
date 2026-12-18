@@ -164,10 +164,12 @@ def migrate_library(data):
 def validate_library(data):
     """Validate strict v2 metadata after template files have been loaded."""
     _keys(data, ('version', 'categories', 'templates', 'snippets', 'viewers', 'subsets', 'baseDocument',
-                 'testValues', 'requires', 'helpGuide'), '$')
+                 'testValues', 'requires', 'helpGuide', 'imagePreview'), '$')
     _check(data.get('version') == VERSION, 'unsupported Studio library version')
     if 'helpGuide' in data:
         _text(data['helpGuide'], '$.helpGuide')
+    if 'imagePreview' in data:
+        _check(data['imagePreview'] == 'rasterCrop', 'unknown source image preview', '$.imagePreview')
     for key in ('categories', 'templates', 'snippets', 'viewers', 'subsets'):
         _check(isinstance(data.get(key, []), list), key + ' must be an array')
     _check(all(v in ('3d', 'image', 'table', 'text') for v in data.get('viewers', [])), 'unknown viewer')

@@ -15,7 +15,7 @@ def verifyAttempt(directory, expected):
     from .publication import scenes
     saved = json.loads((directory/'plan.json').read_text())
     master = DefinitionGraph(json.loads((directory/'input.json').read_text()), saved['pipeline']['declarations'])
-    verify_receipt(directory, master, scenes(master))
+    receipt = verify_receipt(directory, master, scenes(master))
     from schemaxis.documents import resolve_document
     effective, _ = resolve_document(copy.deepcopy(expected))
     if isinstance(effective.get('times'), dict):
@@ -24,6 +24,20 @@ def verifyAttempt(directory, expected):
         effective['times'] = list(resolve_times(effective['times']['select'], inspection['times']).values)
     if DefinitionGraph(effective, saved['pipeline']['declarations']).to_dict()['digest'] != master.to_dict()['digest']:
         fail('VERIFICATION_FAILED', 'attempt plan differs from authored input', str(directory))
+    _verify_scheduler(directory, master, receipt)
+    return receipt
+
+
+def _verify_scheduler(directory, master, receipt):
+    """Apply the same publication checks to console, scheduled and serial workflow results."""
+    try:
+        path = directory/'submission.json'
+        submission = json.loads(path.read_text()) if path.exists() else {}
+        if 'schedulerRecord' in submission or (directory/'scheduler').exists():
+            from .studio_batch import verify as verify_scheduled
+            verify_scheduled(directory, submission, master.document, receipt)
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
+        fail('VERIFICATION_FAILED', 'Missing or malformed scheduler evidence: ' + str(error), str(directory))
 
 
 def compatibility(directory, receipt):
@@ -34,12 +48,18 @@ def compatibility(directory, receipt):
     """
     directory = Path(directory)
     from schemaxis.compatibility import assess
+    from schemaxis_adaptors.paraview.versions import release_support
     try:
         submission = json.loads((directory/'submission.json').read_text())
         authored = json.loads((directory/'authored.json').read_text())
-        return assess('paraview', receipt.get('runtimeIdentity'), route=authored.get('version'),
-                      mode='mpi' if receipt.get('ranks', 1) > 1 else 'serial',
-                      probed=submission.get('interpreter', {}).get('version'))
+        mode = 'mpi' if receipt.get('ranks', 1) > 1 else 'serial'
+        report = assess('paraview', receipt.get('runtimeIdentity'), route=authored.get('version'),
+                        mode=mode, probed=submission.get('interpreter', {}).get('version'))
+        if report['profile']['status'] in ('observed', 'unsupported', 'unqualified'):
+            report['releaseAdmission'] = release_support(report['observed']['version'], mode)
+        if 'execution' in submission:
+            report['execution'] = submission['execution']
+        return report
     except SchemaxisError as error:
         return {'fault': error.fault.to_dict()}
     except (OSError, ValueError, TypeError, AttributeError) as error:
@@ -56,16 +76,11 @@ def verify(directory):
 
 
 def _verify(directory):
-    from schemaxis.pipeline import DefinitionGraph
-    from .job import verify_receipt
-    from .publication import scenes
     directory = Path(directory)
-    saved = json.loads((directory/'plan.json').read_text())
-    master = DefinitionGraph(json.loads((directory/'input.json').read_text()), saved['pipeline']['declarations'])
-    receipt = verify_receipt(directory, master, scenes(master))
-    verifyAttempt(directory, json.loads((directory/'authored.json').read_text()))
+    receipt = verifyAttempt(directory, json.loads((directory/'authored.json').read_text()))
+    submission = json.loads((directory/'submission.json').read_text())
     return {'verified': True, 'artifacts': len(receipt['artifacts']),
-            'runtime': json.loads((directory/'submission.json').read_text())['interpreter'],
+            'runtime': submission['interpreter'],
             'compatibility': compatibility(directory, receipt)}
 
 
@@ -198,6 +213,32 @@ def extentsSetup(document, locations):
     return master, require_paraview(locations.get('paraview', locations.get('roots'))), PARAVIEW_OFFSCREEN
 
 
+def extentsTimes(document, locations, timeout, directory):
+    """Resolve the named source's stored times without executing publications."""
+    from tempfile import TemporaryDirectory
+
+    from schemaxis.artifacts import runtime_archive
+    from schemaxis.dispatch import SubprocessRunner
+    from .job import inspect_times, inspection_plan
+    from .mvp.runners import PARAVIEW_OFFSCREEN, require_paraview
+
+    time_request = document['times']
+    source = next((node for node in document['nodes'] if node['id'] == time_request.get('source')), None)
+    if source is None or source.get('inputs'):
+        fail('INVALID_TIME_SOURCE', 'time selection requires a source without connected inputs', '$.times.source')
+    master, _, _ = inspection_plan({**document, 'nodes': [source], 'scenes': []}, draft=True)
+    interpreter = require_paraview(locations.get('paraview', locations.get('roots')))
+    directory = Path(directory).absolute()
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='times-', dir=directory) as scratch:
+        scratch = Path(scratch)
+        archive = scratch / 'runtime.zip'
+        archive.write_bytes(runtime_archive())
+        runner = SubprocessRunner(interpreter, scratch, arguments=PARAVIEW_OFFSCREEN, timeout=timeout)
+        prefix = f'import sys, json\nsys.path.insert(0, {str(archive)!r})\n'
+        return list(inspect_times(runner, prefix, master, time_request, scratch).values)
+
+
 def nativeExtents(document, initialise=True):
     from schemaxis.pipeline import DefinitionGraph
     from schemaxis.adaptors.paraview.filters import catalogue
@@ -217,6 +258,7 @@ def verifyLegacy(target, effective, outcome, identity):
     saved = json.loads((target / 'plan.json').read_text())
     master = DefinitionGraph(json.loads((target / 'input.json').read_text()), saved['pipeline']['declarations'])
     receipt = verify_receipt(target, master, scenes(master))
+    _verify_scheduler(target, master, receipt)
     # Recompile authored input to check retained effective settings. Native
     # inspection is recorded separately when a source-time selector is used.
     if isinstance(effective.get('times'), dict):

@@ -28,7 +28,8 @@ def runtime_identity():
         return {'application': 'paraview', 'fault': type(error).__name__ + ': ' + str(error)}
 
 
-def execute(document, directory):
+def execute(document, directory, *, output_root=None, expected_version=None):
+    """Apply the publication using the provisioned native release and rank count."""
     directory = Path(directory)
     master, scenes, planned = plan(document)
     import os
@@ -43,7 +44,7 @@ def execute(document, directory):
         fail('MPI_SIZE_MISMATCH', 'native MPI size differs from allocation', actual=rank_count)
     if rank_count > 1 and any(scene.get('stateBundle') for scene in scenes):
         fail('UNSUPPORTED_STATE_BUNDLE', 'editable state bundles are saved only by serial pvbatch')
-    sequence = OutputSequence(os.environ.get('SCHEMAXIS_OUTPUT_RUN_ROOT', directory))
+    sequence = OutputSequence(output_root or os.environ.get('SCHEMAXIS_OUTPUT_RUN_ROOT', directory))
     backend = ParaViewBackend()
     active = RuntimeClosure(master, backend)
     renderer = None
@@ -65,6 +66,9 @@ def execute(document, directory):
         save()
 
     try:
+        if expected_version is not None and receipt['runtimeIdentity'].get('version') != expected_version:
+            fail('APPLICATION_VERSION_MISMATCH', 'The loaded ParaView release differs from the selected release',
+                 expected=expected_version, runtime=receipt['runtimeIdentity'])
         save()
         for scene, visit in schedule(master, scenes):
             if current_scene != scene['id']:

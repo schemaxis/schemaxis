@@ -50,6 +50,7 @@ class StudioApplication(ConsoleApplication):
         self.results = StudioResults(self)
         self._schemas = {}
         self._catalogue = None
+        self.startup = None
         self._snapshot = None
         self._snapshot_lock = threading.Lock()
         self.refresh_snapshot()
@@ -83,7 +84,8 @@ class StudioApplication(ConsoleApplication):
         with self._snapshot_lock:
             snapshot = copy.deepcopy(self._snapshot)
         with self.job_lock:
-            jobs = [{'id': identity, 'status': job['status'], 'label': job.get('label')}
+            jobs = [{'id': identity, 'status': job['status'], 'label': job.get('label'),
+                     **({'message': job['fault']['message']} if (job.get('fault') or {}).get('message') else {})}
                     for identity, job in list(self.jobs.items())[-20:]]
         return {**snapshot, 'liveData': self.session.live_data.status(), 'busy': self.busy, 'jobs': jobs, 'workspace': str(self.session.workspace)}
 
@@ -104,7 +106,10 @@ class StudioApplication(ConsoleApplication):
                 fail('UNKNOWN_DOCUMENT', 'document is not in this workspace', 'id')
             record = records[identity]
             source = authoring.text(record)
+            artifacts = next((item['artifacts'] for item in reversed(record['checkpoints'])
+                              if item['revision'] == record['revision'] and item.get('native')), [])
             return {'id': identity, 'name': record['name'], 'provider': record['provider'],
+                    'artifacts': copy.deepcopy(artifacts),
                     'revision': record['revision'], 'source': source, 'sourceFormat': record.get('sourceFormat', 'json'),
                     'document': copy.deepcopy(record['document']),
                     'valid': not record.get('diagnostics'),
@@ -136,7 +141,7 @@ class StudioApplication(ConsoleApplication):
                 finally:
                     self.refresh_snapshot()
 
-    def command(self, line, document=None, revision=None, *, live_preview=False):
+    def command(self, line, document=None, revision=None, *, live_preview=False, batch=False):
         if not isinstance(line, str) or len(line) > 100000:
             fail('INVALID_COMMAND', 'command must be a string of at most 100000 characters')
         with self.job_lock:
@@ -161,7 +166,9 @@ class StudioApplication(ConsoleApplication):
                     self.focus(document)
                     self.session._check_revision(document, revision)
                     with allocation({}, self.cancellations[identity]):
-                        if live_preview:
+                        if batch:
+                            result = self.session.preview(batch=True)
+                        elif live_preview:
                             result = self._preview_document()
                         else:
                             result = self.session.execute(line)
@@ -197,6 +204,10 @@ class StudioApplication(ConsoleApplication):
     def preview_request(self, request):
         keys(request, ('document', 'revision'), 'preview')
         return self.command('preview', request.get('document'), request.get('revision'), live_preview=True)
+
+    def run_request(self, request):
+        keys(request, ('document', 'revision'), 'run')
+        return self.command('Run', request.get('document'), request.get('revision'), batch=True)
 
     def input_file_request(self, request):
         keys(request, ('path', 'extensions'), 'input-file')
@@ -244,8 +255,10 @@ class StudioApplication(ConsoleApplication):
             outcome = {'status': 'failed', 'fault': {'code': 'INTERRUPTED', 'message': 'Input inspection interrupted'}}
             try:
                 from .dispatch import allocation
+                from .configuration import native_provider
                 from .pipeline import digest
-                with allocation({}, self.cancellations[identity]), tempfile.TemporaryDirectory(prefix='studio-inspect-') as root:
+                with (allocation({}, self.cancellations[identity]), self.session.native_libraries(), native_provider(provider),
+                      tempfile.TemporaryDirectory(prefix='studio-inspect-') as root):
                     result = hook(document, node, executable, Path(root) / 'session', port=port, prepare=prepare,
                                   **({'geometry': True} if request.get('geometry') else {}),
                                   **({'live_data': self.session.live_data} if not prepare and meta.get('extents', {}).get('inspect') else {}))
@@ -266,12 +279,67 @@ class StudioApplication(ConsoleApplication):
             raise
         return {'job': identity, 'status': 'running'}
 
+    def resident_geometry(self, request):
+        from .spatial_actions import Draft
+        keys(request, ('input', 'operation', 'node', 'draft', 'sessionDocument', 'view', 'refresh'), 'live-data-geometry')
+        draft = Draft(request)
+        node = request.get('node')
+        if not isinstance(node, str) or not node:
+            fail('INVALID_REQUEST', 'Choose a resident node to display', 'node')
+        refresh = request.get('refresh', False)
+        if type(refresh) is not bool:
+            fail('INVALID_REQUEST', 'Refresh must be a boolean', 'refresh')
+        provider = draft.selected.scope.adaptor.name
+        metadata = registry.metadata(provider)
+        if not metadata.get('extents', {}).get('inspect'):
+            fail('UNSUPPORTED_INSPECTION', 'This adaptor has no resident geometry viewer')
+        executable = self.setup.location(provider) if refresh else None
+        locations = {provider: [executable] if metadata.get('locationKind') == 'roots' else executable} if executable else None
+        # Reserve the native job slot, without configuring or starting a worker.
+        with self.job_lock:
+            if self.busy:
+                fail('SESSION_BUSY', 'Wait for the current native operation to finish')
+            identity = uuid.uuid4().hex
+            self.busy = True
+            self.jobs[identity] = {'status': 'running', 'label': 'Display ' + node}
+            self.cancellations[identity] = threading.Event()
+
+        def execute():
+            outcome = {'status': 'failed', 'fault': {'code': 'INTERRUPTED', 'message': 'Display interrupted'}}
+            try:
+                from .dispatch import allocation
+                with allocation({}, self.cancellations[identity]):
+                    result = self.session.live_data.inspect(request, node, geometry=True, resident_only=True,
+                                                           refresh_resident=refresh, locations=locations)
+                owner = result.get('owner') or {}
+                frame = hashlib.sha256(f"{owner['nonce']}:{owner['generation']}".encode()).hexdigest() if owner else None
+                outcome = {'status': 'succeeded', 'result': draft.response(
+                    geometry=result.get('geometry'), geometryUnavailable=result.get('geometryUnavailable'), node=node,
+                    observation=result.get('observation'), time=(owner.get('visit') or {}).get('time'), frame=frame)}
+            except Exception as error:
+                outcome = {'status': 'failed', 'fault': fault(error)}
+            finally:
+                with self.job_lock:
+                    self.jobs[identity] = {**self.jobs[identity], **outcome}
+                    self.busy = False
+
+        try:
+            self.job_owner.submit(identity, execute, self.cancellations[identity])
+        except Exception:
+            with self.job_lock:
+                self.busy = False
+                self.jobs.pop(identity, None)
+                self.cancellations.pop(identity, None)
+            raise
+        return {'job': identity, 'status': 'running'}
+
     def spatial_request(self, request):
         """Appendix A actions; spatial_load runs as a job with the busy and cancellation rules of inspection."""
         from .spatial_actions import Draft, run
         action = request.get('action')
         payload = {key: value for key, value in request.items() if key != 'action'}
         if action == 'live_data_status': return self.session.live_data.status()
+        if action == 'live_data_geometry': return self.resident_geometry(payload)
         if action == 'live_data_list': return self.session.live_data.selection(payload)
         if action == 'live_data_unload':
             with self.job_lock:
@@ -311,7 +379,7 @@ class StudioApplication(ConsoleApplication):
         outcome = {'status': 'failed', 'fault': {'code': 'INTERRUPTED', 'message': 'Loading extents interrupted'}}
         try:
             from .dispatch import allocation
-            with allocation({}, self.cancellations[identity]):
+            with allocation({}, self.cancellations[identity]), self.session.native_libraries():
                 method = self.session.live_data.refresh if refresh_only else self.session.live_data.load
                 outcome = {'status': 'succeeded', 'result': method(payload, locations=locations)}
         except Exception as error:
@@ -558,6 +626,8 @@ class StudioHandler(ViewerTransport, ConsoleHandler):
                 return self.send(200, app.light_state())
             if parsed.path.startswith('/api/jobs/'):
                 return self.send(200, app.cases.snapshot(parsed.path.rsplit('/', 1)[1]))
+            if parsed.path == '/api/startup':
+                return self.send(200, app.startup)
             if parsed.path == '/api/document':
                 return self.send(200, app.document(query.get('id')))
             if parsed.path == '/api/adaptors':
@@ -590,7 +660,7 @@ class StudioHandler(ViewerTransport, ConsoleHandler):
         routes = {'/api/documents': 'documents', '/api/capabilities': 'capabilities', '/api/schedules': 'schedule_request',
                   '/api/settings': 'settings_request', '/api/validate': 'validate_source',
                   '/api/design': 'design', '/api/cases': 'case_request', '/api/setup': 'setup_request',
-                  '/api/preview': 'preview_request', '/api/input-file': 'input_file_request',
+                  '/api/preview': 'preview_request', '/api/run': 'run_request', '/api/input-file': 'input_file_request',
                   '/api/inspect-input': 'inspect_input_request', '/api/peek-input': 'peek_input_request',
                   '/api/spatial': 'spatial_request'}
         if parsed.path == '/artifact-viewer/api/open':
@@ -631,9 +701,18 @@ class StudioHTTPServer(ConsoleHTTPServer):
         self.RequestHandlerClass = StudioHandler
 
 
-def serve(session, port=0):
+def serve(session, port=0, *, open_path=None, read_only=False, open_browser=False):
     application = StudioApplication(session)
-    server = StudioHTTPServer(application, port)
+    try:
+        if open_path is not None:
+            opened = application.documents({'action': 'open', 'file': str(open_path), 'readOnly': read_only
+                                            or application.settings.read()['values']['role'] == 'user'})
+            application.startup = {'file': opened['file'], 'view': opened['view'], 'document': opened.get('id') if opened['view'] != 'file-inspection' else None,
+                                   'readOnly': read_only}
+        server = StudioHTTPServer(application, port)
+    except Exception:
+        application.close()
+        raise
     print('Schemaxis Studio: ' + server.url, flush=True)
     previous_term = None
     if threading.current_thread() is threading.main_thread():
@@ -643,6 +722,9 @@ def serve(session, port=0):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, terminate)
     try:
+        if open_browser:
+            import webbrowser
+            webbrowser.open(server.url)
         server.serve_forever(poll_interval=.2)
     except KeyboardInterrupt:
         pass

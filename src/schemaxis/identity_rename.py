@@ -13,19 +13,12 @@ import re
 
 from .errors import fail, SchemaxisError
 from .storage import digest
-from .identity_policy import ARRAY, MAP, LOCAL_VERSION, accepts_name, for_route, local_identity
+from .identity_policy import ARRAY, MAP, accepts_name, for_route
 from .core.documents import reference_pointer
 
 VERSION = 'schemaxis.identity-change/1'
 WORKFLOW = 'schemaxis.workflow/1'
 DESIGNS = ('schemaxis.workflow-design/1', 'schemaxis.workflow-design/2')
-_ORIGIN_BYTES = 1048576
-GRAPH_MARKERS = frozenset(('$observe', '$sample', '$object'))
-
-
-def node_inputs(node, graph):
-    """The node's literal input container; a declared zero-input source has none."""
-    return {} if graph['inputs'] is None else node.get(graph['inputs'], {})
 
 
 def pointer(path):
@@ -33,11 +26,6 @@ def pointer(path):
 
 
 def parts(value, location='$'):
-    if location == '$identityPointer' and isinstance(value, str):
-        if len(value) > 1048576 or value.count('/') > 64:
-            fail('IDENTITY_LIMIT', 'Identity pointers are limited to one MiB and 64 segments', location)
-        if len(value.encode('utf-8', errors='surrogatepass')) > 1048576:
-            fail('IDENTITY_LIMIT', 'Identity pointers are limited to one MiB', location)
     if not isinstance(value, str) or value and not value.startswith('/') or re.search(r'~(?![01])', value):
         fail('INVALID_IDENTITY_POINTER', 'Use an RFC 6901 pointer', location)
     return tuple(x.replace('~1', '/').replace('~0', '~') for x in value.split('/')[1:]) if value else ()
@@ -48,12 +36,8 @@ def read(document, path):
     for key in path:
         if isinstance(value, dict) and key in value:
             value = value[key]
-        elif isinstance(value, list) and value:
-            token, last = str(key), str(len(value) - 1)
-            if (len(token) < len(last) or len(token) == len(last) and token <= last) and re.fullmatch(r'0|[1-9][0-9]*', token):
-                value = value[int(token)]
-                continue
-            fail('UNKNOWN_IDENTITY_REFERENCE', 'The addressed authored value does not exist', '$' + pointer(path))
+        elif isinstance(value, list) and re.fullmatch(r'0|[1-9][0-9]*', str(key)) and int(key) < len(value):
+            value = value[int(key)]
         else:
             fail('UNKNOWN_IDENTITY_REFERENCE', 'The addressed authored value does not exist', '$' + pointer(path))
     return value
@@ -76,14 +60,9 @@ def walk(value, path=()):
 
 
 def bounded(value):
-    pending, count = [iter((value,))], 0
+    pending, count = [(value, 0)], 0
     while pending:
-        try:
-            item = next(pending[-1])
-        except StopIteration:
-            pending.pop()
-            continue
-        depth = len(pending) - 1
+        item, depth = pending.pop()
         count += 1
         if depth > 64 or count > 100000:
             fail('IDENTITY_LIMIT', 'Use at most 64 levels and 100000 JSON values')
@@ -92,12 +71,12 @@ def bounded(value):
                 fail('INVALID_DOCUMENT', 'JSON object keys must be strings')
             if any(len(k) > 1048576 for k in item):
                 fail('IDENTITY_LIMIT', 'Identity preview JSON is limited to one MiB')
-            pending.append(iter(item.values()))
+            pending.extend((v, depth + 1) for v in item.values())
         elif isinstance(item, list):
-            pending.append(iter(item))
+            pending.extend((v, depth + 1) for v in item)
         elif not (item is None or type(item) in (str, bool, int, float)) or type(item) is float and not math.isfinite(item):
             fail('INVALID_DOCUMENT', 'Use finite JSON values')
-        elif isinstance(item, str) and len(item) > 1048576 or type(item) is int and item.bit_length() > 3483295:
+        elif isinstance(item, str) and len(item) > 1048576:
             fail('IDENTITY_LIMIT', 'Identity preview JSON is limited to one MiB')
     # The canonical encoder emits ASCII chunks; count without materializing the
     # expanded document. A small source can otherwise repeat a large new name
@@ -108,7 +87,7 @@ def bounded(value):
             size += len(chunk)
             if size > 1048576:
                 fail('IDENTITY_LIMIT', 'Identity preview JSON is limited to one MiB')
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError):
         fail('INVALID_DOCUMENT', 'Use finite JSON values')
     return size
 
@@ -161,67 +140,6 @@ def selected_values(document, selector, base=()):
             fail('UNRESOLVED_IDENTITY_REFERENCE', 'This reference container must be literal before renaming', '$' + pointer(base))
 
 
-def resolve_target(input, target, members):
-    """Resolve an actual admitted authored slot; no result label conveys authority."""
-    selected = [member for member in members if target[:len(member[0])] == member[0]]
-    if not selected:
-        fail('UNSUPPORTED_IDENTITY', 'Choose a declared identity within an operation document', '$' + pointer(target))
-    base, document, operation = max(selected, key=lambda member: len(member[0]))
-    from .adaptors import registry
-    provider, route = registry.resolve(document)
-    policy = for_route(provider, route)
-    if policy is None:
-        fail('UNSUPPORTED_IDENTITY', 'This exact route has no audited identity/reference policy', '$' + pointer(base),
-             version=document.get('version'), provider=provider)
-    choices = []
-    for identity in policy['identities']:
-        if local_identity(identity):
-            owner_spec = identity['owner']
-            owner_size = len(owner_spec['path'])
-            relative = target[len(base):]
-            if len(relative) != owner_size + len(identity['collection']) + 2:
-                continue
-            if any(part != ARRAY and part != token or part == ARRAY and not re.fullmatch(r'0|[1-9][0-9]*', token)
-                   for part, token in zip(owner_spec['path'], relative)):
-                continue
-            owner = base + relative[:owner_size]
-            collection = owner + tuple(identity['collection'])
-        else:
-            owner = None
-            collection = base + tuple(identity['collection'])
-        if (target[:len(collection)] == collection and len(target) == len(collection) + 2
-                and re.fullmatch(r'0|[1-9][0-9]*', target[-2]) and target[-1] == identity['nameProperty']):
-            if owner is not None:
-                if not isinstance(read(input, owner[:-1]), list):
-                    fail('INVALID_IDENTITY_SCOPE', 'Local owners must be array members', '$' + pointer(owner[:-1]))
-                record = read(input, owner)
-                discriminator = identity['owner']['discriminator']
-                if not isinstance(record, dict) or record.get(discriminator['property']) != discriminator['value']:
-                    fail('INVALID_IDENTITY_SCOPE', 'The local identity needs its literal declared owner', '$' + pointer(owner))
-            choices.append((identity, owner))
-    if len(choices) != 1:
-        fail('UNSUPPORTED_IDENTITY', 'Choose one ordinary declared identity slot', '$' + pointer(target))
-    identity, owner = choices[0]
-    return base, document, operation, provider, route, policy, identity, owner
-
-
-def local_values(value, selector, base):
-    """Local identity consumers cannot hide unresolved containers or scalar fills."""
-    if not selector:
-        yield base, value
-        return
-    part, *rest = selector
-    if part == ARRAY:
-        if not isinstance(value, list):
-            fail('UNRESOLVED_IDENTITY_REFERENCE', 'Local reference arrays must be literal', '$' + pointer(base))
-        for index, child in enumerate(value):
-            yield from local_values(child, rest, base + (str(index),))
-    elif not isinstance(value, dict) or any(k.startswith('$') for k in value):
-        fail('UNRESOLVED_IDENTITY_REFERENCE', 'Local reference containers must be literal objects', '$' + pointer(base))
-    elif part in value:
-        yield from local_values(value[part], rest, base + (part,))
-
-
 def rename_identity(input, identity_pointer, new_name, expected_input_digest):
     """Return a checked candidate for one identity; never mutate ``input``.
 
@@ -237,9 +155,25 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
         fail('STALE_IDENTITY_INPUT', 'The document changed; preview against its current digest')
     target = parts(identity_pointer, '$identityPointer')
     workflow_base, sources, members = scopes(input)
-    base, document, operation, provider, route, policy, identity, local_owner = resolve_target(input, target, members)
+    selected = [member for member in members if target[:len(member[0])] == member[0]]
+    if not selected:
+        fail('UNSUPPORTED_IDENTITY', 'Choose a declared identity within an operation document', '$' + identity_pointer)
+    base, document, operation = max(selected, key=lambda member: len(member[0]))
     from .adaptors import registry
-    is_local = local_identity(identity)
+    provider, route = registry.resolve(document)
+    policy = for_route(provider, route)
+    if policy is None:
+        fail('UNSUPPORTED_IDENTITY', 'This exact route has no audited identity/reference policy', '$' + pointer(base),
+             version=document.get('version'), provider=provider)
+    choices = []
+    for identity in policy['identities']:
+        collection = base + tuple(identity['collection'])
+        if (target[:len(collection)] == collection and len(target) == len(collection) + 2 and
+                re.fullmatch(r'0|[1-9][0-9]*', target[-2]) and target[-1] == identity['nameProperty']):
+            choices.append(identity)
+    if len(choices) != 1:
+        fail('UNSUPPORTED_IDENTITY', 'Only an ordinary declared array-member identity is implemented', '$' + identity_pointer)
+    identity = choices[0]
     old = read(input, target)
     if not accepts_name(old, identity['nameSchema']):
         fail('INVALID_IDENTITY', 'The existing identity violates its declared schema', '$' + identity_pointer)
@@ -313,134 +247,100 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
         else:
             fail('UNRESOLVED_IDENTITY_REFERENCE', 'Use a declared graph reference', '$' + pointer(path))
 
-    if is_local:
-        collection = local_owner + tuple(identity['collection'])
-        ordinary = read(input, collection)
-        if not isinstance(ordinary, list):
-            fail('AMBIGUOUS_IDENTITY_SCOPE', 'Local identity collections must be literal arrays', '$' + pointer(collection))
-        for index, item in enumerate(ordinary):
-            at = collection + (str(index),)
-            if not isinstance(item, dict) or not accepts_name(item.get(identity['nameProperty']), identity['nameSchema']):
-                fail('INVALID_IDENTITY', 'Every local member needs a literal valid name', '$' + pointer(at))
-            name = item[identity['nameProperty']]
+    collection = base + tuple(identity['collection'])
+    name_property, graph = identity['nameProperty'], identity['graph']
+
+    def graph_node(node, path, top, generated=None, owner=None):
+        if not isinstance(node, dict):
+            fail('AMBIGUOUS_IDENTITY_SCOPE', 'Graph definitions must be literal objects', '$' + pointer(path))
+        if name_property not in node and owner == old and old != new_name:
+            fail('UNSUPPORTED_IDENTITY_DESCENDANTS', 'Renaming this owner changes generated inline identities; descendant preservation is not implemented', '$' + pointer(path))
+        name = node.get(name_property, generated)
+        if name is not None:
+            if not accepts_name(name, identity['nameSchema']):
+                fail('INVALID_IDENTITY', 'Graph identity violates its declared schema', '$' + pointer(path))
+            construction = {**node, name_property: name}
+            if name in constructions and constructions[name] != construction:
+                fail('AMBIGUOUS_IDENTITY_SCOPE', 'Repeated inline identities need identical constructions', '$' + pointer(path))
+            constructions[name] = construction
+            named.setdefault(name, path)
+            if not top and name == old and name_property in node:
+                edit(path + (name_property,), new_name)
+        elif top:
+            fail('AMBIGUOUS_IDENTITY_SCOPE', 'Ordinary nodes need an explicit identity', '$' + pointer(path))
+        kind = node.get(graph['discriminator'])
+        if not isinstance(kind, str) or kind not in projection['operations']:
+            fail('UNSUPPORTED_IDENTITY_REFERENCE', 'Rename requires literal declared graph discriminators, including incomplete template nodes', '$' + pointer(path + (graph['discriminator'],)))
+        inputs = node.get(graph['inputs'], {})
+        if not isinstance(inputs, dict) or set(inputs) - set(projection['operations'][kind]):
+            fail('UNRESOLVED_IDENTITY_REFERENCE', 'Rename requires a literal input container with declared ports; unresolved container slots are unsupported', '$' + pointer(path + (graph['inputs'],)))
+        nodes.append((node, path, projection['operations'][kind]))
+        for port_name, value in inputs.items():
+            input_path = path + (graph['inputs'], port_name)
+            # Only the input construction grammar owns $create; native options do not.
+            candidates = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
+            for index, candidate in candidates:
+                if isinstance(candidate, dict) and '$create' in candidate:
+                    if set(candidate) != {'$create'}:
+                        fail('UNRESOLVED_IDENTITY_REFERENCE', '$create must be the entire input', '$' + pointer(input_path))
+                    from .context import inline_identity
+                    generated = inline_identity(str(name), port_name, index)
+                    graph_node(candidate['$create'], input_path + (() if index is None else (str(index),)) + ('$create',), False, generated, name)
+
+    ordinary = read(input, collection)
+    if not isinstance(ordinary, list):
+        fail('AMBIGUOUS_IDENTITY_SCOPE', 'Identity collection must be a literal array', '$' + pointer(collection))
+    for index, node in enumerate(ordinary):
+        if isinstance(node, dict) and isinstance(node.get(name_property), str):
+            name = node[name_property]
             if name in named:
-                fail('AMBIGUOUS_IDENTITY_SCOPE', 'Local names must be unique within their owner', '$' + pointer(at))
-            named[name] = at
-        if old != new_name and new_name in named:
-            fail('IDENTITY_COLLISION', 'The local destination name already exists', '$newName')
-        edit(target, new_name)
-        for descriptor in policy['references']:
-            if descriptor['identity'] != identity['name']:
+                fail('AMBIGUOUS_IDENTITY_SCOPE', 'Ordinary graph identities must be unique', '$' + pointer(collection + (str(index),)))
+            named[name] = collection + (str(index),)
+            constructions[name] = node
+    for index, node in enumerate(ordinary):
+        graph_node(node, collection + (str(index),), True)
+    if new_name != old and new_name in named:
+        fail('IDENTITY_COLLISION', 'The destination identity already exists, including inline definitions', '$newName')
+    edit(target, new_name)
+    for node, path, ports in nodes:
+        for key, value in node.get(graph['inputs'], {}).items():
+            reference(value, path + (graph['inputs'], key), ports[key]['multiple'], ports[key]['kind'] == 'data')
+    for descriptor in policy['references']:
+        if descriptor['identity'] != identity['name']:
+            continue
+        for path, value in selected_values(document, descriptor['path'], base):
+            if isinstance(value, dict) and set(value) == {'$fill'}:
                 continue
-            for at, value in local_values(read(input, local_owner), descriptor['path'], local_owner):
-                if not isinstance(value, str):
-                    fail('UNRESOLVED_IDENTITY_REFERENCE', 'Local references must be literal strings', '$' + pointer(at))
-                if old != new_name and value == new_name:
-                    fail('IDENTITY_COLLISION', 'A local reference already uses the destination name', '$' + pointer(at))
-                owned_references.add(at)
-                if value == old:
-                    edit(at, new_name)
-    else:
-        collection = base + tuple(identity['collection'])
-        name_property, graph = identity['nameProperty'], identity['graph']
-
-        def graph_node(node, path, top, generated=None, owner=None):
-            if not isinstance(node, dict):
-                fail('AMBIGUOUS_IDENTITY_SCOPE', 'Graph definitions must be literal objects', '$' + pointer(path))
-            if name_property not in node and owner == old and old != new_name:
-                fail('UNSUPPORTED_IDENTITY_DESCENDANTS', 'Renaming this owner changes generated inline identities; descendant preservation is not implemented', '$' + pointer(path))
-            name = node.get(name_property, generated)
-            if name is not None:
-                if not accepts_name(name, identity['nameSchema']):
-                    fail('INVALID_IDENTITY', 'Graph identity violates its declared schema', '$' + pointer(path))
-                construction = {**node, name_property: name}
-                if name in constructions and constructions[name] != construction:
-                    fail('AMBIGUOUS_IDENTITY_SCOPE', 'Repeated inline identities need identical constructions', '$' + pointer(path))
-                constructions[name] = construction
-                named.setdefault(name, path)
-                if not top and name == old and name_property in node:
-                    edit(path + (name_property,), new_name)
-            elif top:
-                fail('AMBIGUOUS_IDENTITY_SCOPE', 'Ordinary nodes need an explicit identity', '$' + pointer(path))
-            kind = node.get(graph['discriminator'])
-            if not isinstance(kind, str) or kind not in projection['operations']:
-                fail('UNSUPPORTED_IDENTITY_REFERENCE', 'Rename requires literal declared graph discriminators, including incomplete template nodes', '$' + pointer(path + (graph['discriminator'],)))
-            if graph['inputs'] is None:
-                undeclared = sorted(set(node) - set(projection['properties'][kind]))
-                if undeclared:
-                    fail('UNSUPPORTED_IDENTITY_REFERENCE', 'This source node has no input container; an undeclared property could hold an unchecked reference',
-                         '$' + pointer(path + (undeclared[0],)))
-            inputs = node_inputs(node, graph)
-            if not isinstance(inputs, dict) or set(inputs) - set(projection['operations'][kind]):
-                fail('UNRESOLVED_IDENTITY_REFERENCE', 'Rename requires a literal input container with declared ports; unresolved container slots are unsupported', '$' + pointer(path + (graph['inputs'],)))
-            nodes.append((node, path, projection['operations'][kind]))
-            for port_name, value in inputs.items():
-                input_path = path + (graph['inputs'], port_name)
-                # Only the input construction grammar owns $create; native options do not.
-                candidates = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
-                for index, candidate in candidates:
-                    if isinstance(candidate, dict) and '$create' in candidate:
-                        if set(candidate) != {'$create'}:
-                            fail('UNRESOLVED_IDENTITY_REFERENCE', '$create must be the entire input', '$' + pointer(input_path))
-                        from .context import inline_identity
-                        generated = inline_identity(str(name), port_name, index)
-                        graph_node(candidate['$create'], input_path + (() if index is None else (str(index),)) + ('$create',), False, generated, name)
-
-        ordinary = read(input, collection)
-        if not isinstance(ordinary, list):
-            fail('AMBIGUOUS_IDENTITY_SCOPE', 'Identity collection must be a literal array', '$' + pointer(collection))
-        for index, node in enumerate(ordinary):
-            if isinstance(node, dict) and isinstance(node.get(name_property), str):
-                name = node[name_property]
-                if name in named:
-                    fail('AMBIGUOUS_IDENTITY_SCOPE', 'Ordinary graph identities must be unique', '$' + pointer(collection + (str(index),)))
-                named[name] = collection + (str(index),)
-                constructions[name] = node
-        for index, node in enumerate(ordinary):
-            graph_node(node, collection + (str(index),), True)
-        if new_name != old and new_name in named:
-            fail('IDENTITY_COLLISION', 'The destination identity already exists, including inline definitions', '$newName')
-        edit(target, new_name)
-        for node, path, ports in nodes:
-            for key, value in node_inputs(node, graph).items():
-                reference(value, path + (graph['inputs'], key), ports[key]['multiple'], ports[key]['kind'] == 'data')
-        for descriptor in policy['references']:
-            if descriptor['identity'] != identity['name']:
-                continue
-            for path, value in selected_values(document, descriptor['path'], base):
-                if isinstance(value, dict) and set(value) == {'$fill'}:
-                    continue
-                shape = descriptor['shape']
-                if shape == 'keys':
-                    if not isinstance(value, dict) or any(key.startswith('$') for key in value):
-                        fail('UNRESOLVED_IDENTITY_REFERENCE', 'Reference map keys must be literal identities', '$' + pointer(path))
-                    if old != new_name and new_name in value:
-                        fail('IDENTITY_COLLISION', 'The destination name already occurs in a reference map', '$' + pointer(path + (new_name,)))
-                    if old in value and old != new_name:
-                        if new_name in value:
-                            fail('IDENTITY_COLLISION', 'Renaming would overwrite an existing map key', '$' + pointer(path + (new_name,)))
-                        moves[path] = (old, new_name)
-                elif shape == 'writer-resources':
-                    owner = read(input, path[:-1])
-                    writer = owner.get(descriptor['discriminator'])
-                    declared = projection['writers'].get(writer) if isinstance(writer, str) else None
-                    if declared is None or not isinstance(value, dict):
-                        fail('UNRESOLVED_IDENTITY_REFERENCE', 'Export resources need a declared writer', '$' + pointer(path))
-                    allowed = {key: port for key, port in declared.items() if port['kind'] != 'data'}
-                    if set(value) - set(allowed):
-                        fail('UNRESOLVED_IDENTITY_REFERENCE', 'Export resources must name declared resource ports', '$' + pointer(path))
-                    for key, item in value.items():
-                        # Publication's schema uses a scalar resource identity even for a writer port.
-                        reference(item, path + (key,), port=False)
-                else:
-                    reference(value, path, shape == 'list', port=False)
+            shape = descriptor['shape']
+            if shape == 'keys':
+                if not isinstance(value, dict) or any(key.startswith('$') for key in value):
+                    fail('UNRESOLVED_IDENTITY_REFERENCE', 'Reference map keys must be literal identities', '$' + pointer(path))
+                if old != new_name and new_name in value:
+                    fail('IDENTITY_COLLISION', 'The destination name already occurs in a reference map', '$' + pointer(path + (new_name,)))
+                if old in value and old != new_name:
+                    if new_name in value:
+                        fail('IDENTITY_COLLISION', 'Renaming would overwrite an existing map key', '$' + pointer(path + (new_name,)))
+                    moves[path] = (old, new_name)
+            elif shape == 'writer-resources':
+                owner = read(input, path[:-1])
+                writer = owner.get(descriptor['discriminator'])
+                declared = projection['writers'].get(writer) if isinstance(writer, str) else None
+                if declared is None or not isinstance(value, dict):
+                    fail('UNRESOLVED_IDENTITY_REFERENCE', 'Export resources need a declared writer', '$' + pointer(path))
+                allowed = {key: port for key, port in declared.items() if port['kind'] != 'data'}
+                if set(value) - set(allowed):
+                    fail('UNRESOLVED_IDENTITY_REFERENCE', 'Export resources must name declared resource ports', '$' + pointer(path))
+                for key, item in value.items():
+                    # Publication's schema uses a scalar resource identity even for a writer port.
+                    reference(item, path + (key,), port=False)
+            else:
+                reference(value, path, shape == 'list', port=False)
 
     # Direct markers bind in this operation. Borrowed JSON is audited below at its consuming scope.
     from . import expr, expressions
     from .expr import syntax
     scope = None
     markers = {m['key'] for m in policy['markers'] if m['identity'] == identity['name']}
-    undeclared_markers = frozenset() if is_local else GRAPH_MARKERS - {m['key'] for m in policy['markers']}
     document_references = []
     for path, value in walk(input):
         if not isinstance(value, dict):
@@ -494,10 +394,6 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
         if selected_scope:
             for marker in markers & set(value):
                 reference(value[marker], path + (marker,), port=marker == '$object')
-            for marker in undeclared_markers & set(value):
-                if not isinstance(value[marker], str) or value[marker] in (old, new_name):
-                    fail('UNSUPPORTED_IDENTITY_REFERENCE', 'This route declares no identity contract for this graph marker',
-                         '$' + pointer(path + (marker,)))
         if '$document' in value:
             # Design metadata is not a document-composition context.
             if workflow_base and path[:len(workflow_base)] != workflow_base:
@@ -512,31 +408,7 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
         # Audit borrowed JSON at its consuming operation, with physical-source
         # provenance. Only $document is followed: no values/expressions are
         # executed, and ordinary incomplete metadata remains authored.
-        policies = {(provider, document.get('version')): policy}
-        peers = []
-        for consumer, original, _ in members:
-            try:
-                owner, member_route = registry.resolve(original)
-            except SchemaxisError:
-                peers.append((consumer, None, None))
-                continue
-            route_key = (owner, original.get('version'))
-            if route_key not in policies:
-                policies[route_key] = for_route(owner, member_route)
-            peers.append((consumer, owner, policies[route_key]))
-        check_origin_budget = any(item and item['version'] == LOCAL_VERSION for item in policies.values())
         origins, remaining = {}, [100000]
-        origin_budget = _ORIGIN_BYTES
-
-        def record_origin(site, origin, imports):
-            nonlocal origin_budget
-            if check_origin_budget and imports:
-                for address in (site, origin, *imports):
-                    for token in address:
-                        origin_budget -= len(token) + 1 + token.count('/') + token.count('~')
-                        if origin_budget < 0:
-                            fail('IDENTITY_LIMIT', 'Document-reference provenance exceeds one MiB')
-            origins[site] = (origin, imports)
 
         def borrowed(value, origin, site, imports=(), active=frozenset(), depth=0):
             remaining[0] -= 1
@@ -551,10 +423,10 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
                 except SchemaxisError as error:
                     if error.fault.code != 'UNKNOWN_IDENTITY_REFERENCE':
                         raise
-                    record_origin(site, origin, imports)
+                    origins[site] = (origin, imports)
                     return copy.deepcopy(value)  # Unrelated missing metadata is not a planning requirement.
                 return borrowed(source, destination, site, imports + (site,), active | {destination}, depth + 1)
-            record_origin(site, origin, imports)
+            origins[site] = (origin, imports)
             if isinstance(value, dict):
                 return {key: borrowed(child, origin + (key,), site + (key,), imports, active, depth + 1)
                         for key, child in value.items()}
@@ -579,19 +451,18 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
         def owning_scope(path):
             return next((member[0] for member in members if path[:len(member[0])] == member[0]), None)
 
-        def audit_name(name, site, consumer, *, key=False, local_namespace=None):
+        def audit_name(name, site, consumer, *, key=False):
             if name not in (old, new_name):
                 return
             origin, imports = origins.get(site, (site, ()))
             if not imports:
                 return
-            selected_consumer = (local_namespace == local_owner if is_local else local_namespace is None and consumer == base)
-            if selected_consumer and name == new_name:
+            if consumer == base and name == new_name:
                 fail('IDENTITY_COLLISION', 'A borrowed identity reference already uses the destination name',
                      '$' + pointer(imports[0]), reference=pointer(site), origin=pointer(origin))
             changed_source = origin in edits or key and origin in moves
-            if name == old and ((selected_consumer and owning_scope(origin) != base) or
-                                (not selected_consumer and changed_source)):
+            if name == old and ((consumer == base and owning_scope(origin) != base) or
+                                (consumer != base and changed_source)):
                 fail('UNSUPPORTED_IDENTITY_COMPOSITION',
                      'This borrowed identity-bearing value binds in another operation; cross-scope rebinding is not implemented',
                      '$' + pointer(imports[0]), reference=pointer(site), origin=pointer(origin))
@@ -608,45 +479,25 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
                 elif '$object' in value:
                     audit_reference(value['$object'], path + ('$object',), consumer)
 
-        def reject_changed_borrow(site, message):
-            origin, imports = origins.get(site, (site, ()))
-            if imports and (origin in edits or origin in moves):
-                fail('UNSUPPORTED_IDENTITY_COMPOSITION', message, '$' + pointer(imports[0]),
-                     reference=pointer(site), origin=pointer(origin))
-
-        for consumer, owner, member_policy in peers:
+        policies = {(provider, document.get('version')): policy}
+        for consumer, original, _ in members:
             member = read(effective, consumer)
+            try:
+                owner, member_route = registry.resolve(original)
+            except SchemaxisError:
+                continue  # Unrelated incomplete/unsupported routes remain unchanged.
+            route_key = (owner, original.get('version'))
+            if route_key not in policies:
+                policies[route_key] = for_route(owner, member_route)
+            member_policy = policies[route_key]
             if member_policy is None:
-                if owner is not None or is_local:
-                    for site in origins:
-                        if site[:len(consumer)] == consumer:
-                            reject_changed_borrow(site, 'A changed identity-bearing value is imported into a route without an audited reference policy')
+                for site, (origin, imports) in origins.items():
+                    if imports and site[:len(consumer)] == consumer and (origin in edits or origin in moves):
+                        fail('UNSUPPORTED_IDENTITY_COMPOSITION',
+                             'A changed identity-bearing value is imported into a route without an audited reference policy',
+                             '$' + pointer(imports[0]), reference=pointer(site), origin=pointer(origin))
                 continue
-            if member_policy['version'] == LOCAL_VERSION:
-                for at, _ in audit_values(member, ['nodes', ARRAY, 'id'], consumer):
-                    reject_changed_borrow(at, 'A changed identity-bearing value is imported into a publication identity')
             for kind in member_policy['identities']:
-                if local_identity(kind):
-                    owner_spec = kind['owner']
-                    for owner_at, owner_value in audit_values(member, owner_spec['path'], consumer):
-                        discriminator = owner_spec['discriminator']
-                        if not isinstance(owner_value, dict):
-                            continue
-                        reject_changed_borrow(owner_at + (discriminator['property'],),
-                                              'A changed identity-bearing value is imported into an owner discriminator')
-                        if owner_value.get(discriminator['property']) != discriminator['value']:
-                            continue
-                        for collection_at, items in audit_values(owner_value, kind['collection'], owner_at):
-                            if isinstance(items, list):
-                                for i, item in enumerate(items):
-                                    if isinstance(item, dict):
-                                        audit_name(item.get(kind['nameProperty']), collection_at + (str(i), kind['nameProperty']),
-                                                   consumer, local_namespace=owner_at)
-                        for descriptor in member_policy['references']:
-                            if descriptor['identity'] == kind['name']:
-                                for at, value in audit_values(owner_value, descriptor['path'], owner_at):
-                                    audit_name(value, at, consumer, local_namespace=owner_at)
-                    continue
                 graph_spec = kind['graph']
                 projected = member_policy['projection'][kind['name']]
                 candidates = audit_values(member, kind['collection'], consumer)
@@ -659,7 +510,7 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
                         audit_name(node.get(kind['nameProperty']), path + (kind['nameProperty'],), consumer)
                         operation_name = node.get(graph_spec['discriminator'])
                         ports = projected['operations'].get(operation_name, {}) if isinstance(operation_name, str) else {}
-                        inputs = node_inputs(node, graph_spec)
+                        inputs = node.get(graph_spec['inputs'], {})
                         if isinstance(inputs, dict):
                             for port_name in ports.keys() & inputs.keys():
                                 at = path + (graph_spec['inputs'], port_name)
@@ -707,18 +558,11 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
                     candidate = call.arguments[0].name if call.arguments and isinstance(call.arguments[0], syntax.Name) else None
                     if candidate not in (old, new_name):
                         continue
-                    if is_local and origin not in edits:
-                        continue
                     if not isinstance(member_scope.nodes, dict):
                         fail('UNSUPPORTED_IDENTITY_COMPOSITION', 'The importing operation needs a literal graph scope to check this borrowed extents binding',
                              '$' + pointer(imports[0]))
                     previous = member_scope.nodes.get(candidate)
-                    if is_local:
-                        if candidate not in member_scope.nodes:
-                            fail('UNSUPPORTED_IDENTITY_COMPOSITION', 'An imported graph binding needs an explicit consumer identity',
-                                 '$' + pointer(imports[0]))
-                    else:
-                        member_scope.nodes.setdefault(candidate, read(input, target[:-1])[graph['discriminator']])
+                    member_scope.nodes.setdefault(candidate, read(input, target[:-1])[graph['discriminator']])
                     try:
                         info = expr.Checker(source, member_scope).check(call)
                     except expr.ExprFault as error:
@@ -833,8 +677,6 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
     identity_changes = [] if old == new_name else [{
         'identity': identity['name'], 'scope': pointer(base), 'pointer': identity_pointer,
         'old': old, 'new': new_name, 'route': document['version'], 'provider': provider}]
-    if is_local and identity_changes:
-        identity_changes[0].update(domain='owner-local', owner=pointer(local_owner), collection=pointer(collection))
     try:
         provenance_size = bounded({'changedPointers': [], 'identityChanges': identity_changes})
     except SchemaxisError as error:
@@ -852,6 +694,6 @@ def rename_identity(input, identity_pointer, new_name, expected_input_digest):
             fail('IDENTITY_LIMIT', 'Identity change provenance is limited to one MiB', '$changedPointers')
         changed.append(pointer(path))
     changed.sort()
-    return {'version': 'schemaxis.identity-change/2' if is_local else VERSION, 'input': result, 'inputDigest': before, 'outputDigest': digest(result),
+    return {'version': VERSION, 'input': result, 'inputDigest': before, 'outputDigest': digest(result),
             'policyDigest': digest(policy),
             'changedPointers': changed, 'identityChanges': identity_changes}

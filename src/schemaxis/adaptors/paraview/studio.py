@@ -63,10 +63,24 @@ def inspection_document(document, node):
 
 def inspect_input(document, node, executable, directory, *, port=0, prepare=False, geometry=False, live_data=None):
     from .live import LiveSession
-    prepared = inspection_document(document, node)
     if live_data is not None and not prepare:
-        return {'available': True, **live_data.inspect({'input': document}, node, port=port, geometry=geometry,
+        from schemaxis.errors import fail
+        from schemaxis.spatial_actions import Draft
+        from schemaxis.spatial_load import Closure
+        from .filters import catalogue
+        request = {'input': document}
+        closure = Closure(Draft(request).selected)
+        if len(closure.raw) != len(closure.by_id):
+            fail('DUPLICATE_NODE', 'Node names must be unique before inspection', '$.nodes')
+        nodes = closure.upstream([node])
+        if len(nodes) > 200:
+            fail('INSPECTION_LIMIT', 'Interactive inspection allows at most 200 upstream nodes')
+        declarations = catalogue()
+        if any(declarations.get(closure.by_id[key].get('filter'), {}).get('nativeDependencies') for key in nodes):
+            fail('UNSUPPORTED_INSPECTION', 'Interactive inspection does not load native plugins')
+        return {'available': True, **live_data.inspect(request, node, port=port, geometry=geometry,
                                                       locations={'paraview': [executable]})}
+    prepared = inspection_document(document, node)
     with LiveSession(executable, directory, timeout=120) as session:
         if prepare:
             return session.request('prepare-input', document=prepared, node=node)
@@ -82,72 +96,20 @@ def inspect_input(document, node, executable, directory, *, port=0, prepare=Fals
                 **session.request('inspect', document=prepared, node=node, port=port, geometry=geometry)}
 
 
-def _generated_filter_fields(declaration):
-    """Expose explicit native inputs of independently constructed generated filters."""
-    coverage = declaration.get('coverage', {})
-    if (coverage.get('origin') != 'generated'
-            or not declaration.get('nativeIdentity', '').startswith('filters/')
-            or declaration.get('nativeDependencies') or declaration.get('commands')
-            or coverage.get('gaps')):
-        return []
-    ports = declaration.get('inputs', {})
-    # Optional ports stay inherited. Require a bounded set of typed data inputs.
-    required = [(name, port) for name, port in ports.items() if port.get('required')]
-    if not 1 <= len(required) <= 4 or any(
-            not port.get('contract', {}).get('nativeTypes') for _, port in required):
-        return []
-    return [{'path': '/inputs/' + name, 'label': name} for name, _ in required]
-
-
 def catalogue(schema):
-    from .filters import catalogue as declarations
-    from .reader_choices import selection_fields, single_file_source
-    registered = declarations()
-    for name, declaration in registered.items():
-        options = schema['$defs']['options-' + name]['properties']
-        for field in selection_fields(declaration):
-            if options[field].get('type') == 'array':
-                options[field]['x-studio-control'] = {'kind': 'reader-array-domain', 'field': field}
-        for field, binding in declaration['options'].items():
-            option = options[field]
-            if (binding.get('constructor') and 'vtkSMFileListDomain' in binding.get('nativeDomains', ())
-                    and option.get('type') == 'array' and option.get('maxItems') != 1
-                    and option.get('items', {}).get('type') == 'string'):
-                option['x-studio-control'] = {'kind': 'file-subset'}
     for node in schema['properties']['nodes']['items']['oneOf']:
-        operation = node['properties']['filter']['const']
-        file_field = single_file_source(registered[operation])
-        if file_field:
-            node['x-studio-authoring'] = {
-                'instanceFields': [{'path': '/options/' + file_field, 'label': 'Source files', 'style': 'lastSegment'}],
-                'naming': {},
-                'multiMode': {'rationale': 'Each reader instance loads its own files using the captured settings.'}}
-        elif fields := _generated_filter_fields(registered[operation]):
-            node['x-studio-authoring'] = {
-                'instanceFields': fields,
-                'naming': {},
-                'multiMode': {'rationale': 'Each filter constructs its own output from the selected data inputs and captured options.'},
-            }
-        if operation == 'foam':
+        if node['properties']['filter']['const'] == 'foam':
             node['x-studio-prepare'] = ('Add the reader without loading data. Load names reads case headers only; Live data preview opens just this reader and its upstream dependencies. '
                                       'Choose explicit names, all available names, or a deferred regular expression for regions and arrays.')
             options = schema['$defs']['options-foam']['properties']
             for key in ('regions', 'cellArrays'):
                 options[key]['x-studio-control'] = {'kind': 'reader-selection', 'field': key}
+    vectors = schema['$defs']['options-streamTracer']['properties']['vectors']
+    vectors['x-studio-control'] = {
+        'kind': 'data-field', 'input': 'input', 'components': 3, 'associations': ['POINTS', 'CELLS'],
+        'locationHelp': {'CELLS': 'Cell velocity is constant within each cell. ParaView also requires a three-component point array on this input.'},
+    }
     scene = schema['properties']['scenes']['items']['properties']
-    from .writers import LOSSES
-    loss_choices = sorted({loss for values in LOSSES.values() for loss in values})
-    for writer in scene['exports']['items']['oneOf']:
-        writer['x-studio-guide']['authoring'] = {
-            'instanceFields': [
-                {'path': '/node', 'label': 'Data'},
-                {'path': '/acceptLosses', 'label': 'Accepted losses', 'style': 'omit'},
-            ],
-            'naming': {'prefix': 'export'},
-            'multiMode': {'rationale': 'Each export Name owns a separate managed publication path within its scene.'},
-        }
-        writer['properties']['acceptLosses']['x-studio-control'] = {
-            'kind': 'enum-subset', 'choices': loss_choices}
     decorate_scenes(schema)
     items = []
     targets = [{'name': 'scene', 'collection': '/scenes', 'label': 'Target scene'}]

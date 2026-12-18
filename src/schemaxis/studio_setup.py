@@ -3,7 +3,8 @@
 import os
 from pathlib import Path
 
-from .configuration import executable
+from .adaptors import registry
+from .configuration import executable, supports_library_directories
 from .console_session import CONSOLE_TYPES
 from .errors import fail, keys
 
@@ -34,14 +35,19 @@ class StudioSetup:
             self.app.session.configure(provider, location)
 
     def read(self):
+        configurations = self.app.session._state['configurations']
         return {'applications': [{'provider': name, 'location': self.location(name),
                                   'available': self.available(name, self.location(name)),
                                   'locationKind': item.get('locationKind', 'executable'),
-                                  'live': bool(item.get('consoleCapabilities', {}).get('liveGeometry'))}
+                                  'libraryDirectories': list(configurations.get(name, {}).get('libraryDirectories', []))
+                                  if supports_library_directories(item) else None,
+                                  'live': bool(item.get('consoleCapabilities', {}).get('liveGeometry')),
+                                  **({'runtimeReleases': registry.binding(item['runtimeReleases'])()}
+                                     if item.get('runtimeReleases') else {})}
                                  for name, item in sorted(CONSOLE_TYPES.items()) if not item.get('hostOnly')]}
 
     def request(self, request):
-        keys(request, ('action', 'provider', 'location', 'role', 'module', 'manifest',
+        keys(request, ('action', 'provider', 'location', 'libraryDirectories', 'role', 'module', 'manifest',
                        'backend', 'allowDownloads', 'keepDownload', 'downloads', 'plan', 'confirmation'), 'setup')
         action = request.get('action')
         if action in ('modules', 'registerModule', 'fetchModule', 'moduleSettings', 'cachePlan', 'cacheClear'):
@@ -82,6 +88,9 @@ class StudioSetup:
                 provider, location = request.get('provider'), request.get('location')
                 if provider not in self.defaults or not isinstance(location, str):
                     fail('INVALID_CONFIGURATION', 'choose an adaptor and its executable or installation root')
-                self.app.session.configure(provider, str(Path(location).expanduser()))
+                directories = request.get('libraryDirectories')
+                if 'libraryDirectories' in request and directories is None:
+                    fail('INVALID_CONFIGURATION', 'provide a list of library directories', 'libraryDirectories')
+                self.app.session.configure(provider, str(Path(location).expanduser()), library_directories=directories)
                 self.app.refresh_snapshot()
                 return self.read()

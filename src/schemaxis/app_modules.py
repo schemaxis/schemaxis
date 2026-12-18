@@ -233,9 +233,10 @@ class ModuleManager:
                 self._ensure(entries[identity], keep_download=keep_download, allow_download=allow_download)
         return {'ready': list(dict.fromkeys(identities))}
 
-    def settings(self):
+    def settings(self, *, default_backend='container'):
+        """An administrator's saved choice takes precedence over a caller's default."""
         path = private_path(self.root/'settings.json')
-        value = read_json(path) if path.exists() else {'backend': 'container', 'allowDownloads': True}
+        value = read_json(path) if path.exists() else {'backend': default_backend, 'allowDownloads': True}
         if (not isinstance(value, dict) or set(value) != {'backend', 'allowDownloads'}
                 or value['backend'] not in ('container', 'native') or type(value['allowDownloads']) is not bool):
             fail('INVALID_MODULE', 'invalid application module preferences')

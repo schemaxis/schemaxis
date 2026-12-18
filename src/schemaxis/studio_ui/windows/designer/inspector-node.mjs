@@ -40,14 +40,14 @@ function dataSummary(data) {
   return parts.join(' · ');
 }
 
-function portRow(actions, node, side, port) {
+function portRow(actions, node, side, port, readOnly) {
   const kind = dataKind(port);
   const connected = port.connections.length > 0;
   const where = side === 'inputs' ? port.target : `artifact ${port.artifact}${port.valuePath || ''}`;
   return h('li', {class: 'dz-port-item'},
     h('span', {class: ['dz-dot-static', port.kind === 'value' && 'value', connected && 'connected'],
       style: {'--port': kindColour(kind)}}),
-    h('button', {class: 'dz-port-item-main', title: 'Edit port',
+    h('button', {class: 'dz-port-item-main', disabled: readOnly, title: readOnly ? 'Port details' : 'Edit port',
       onClick: () => actions.editPort(node.id, side, port.name)},
     h('span', {class: 'dz-port-item-name'}, port.name, port.generated ? h('span', {class: 'muted'}, ' · generated')
       : null),
@@ -55,18 +55,18 @@ function portRow(actions, node, side, port) {
     dataSummary(port.data) ? h('span', {class: 'dz-port-item-meta'}, dataSummary(port.data)) : null),
     h('span', {class: 'dz-kind-badge', style: {'--port': kindColour(kind)}}, kind || port.kind),
     h('button', {class: 'button ghost small icon-only', 'aria-label': `Remove port ${port.name}`,
-      title: connected ? 'Disconnect this port before removing it' : 'Remove port', disabled: connected,
+      title: connected ? 'Disconnect this port before removing it' : 'Remove port', disabled: connected, hidden: readOnly,
       onClick: () => actions.removePort(node.id, side, port.name)}, icon('close')));
 }
 
-function portsSection(actions, node) {
+function portsSection(actions, node, readOnly) {
   const group = (side, label) => {
     const ports = node.ports[side] || [];
     return h('div', {class: 'dz-port-group'},
       h('div', {class: 'dz-port-group-header'}, h('span', {}, label, h('span', {class: 'muted'}, ` ${ports.length}`)),
-        h('button', {class: 'button ghost small', onClick: () => actions.addPort(node.id, side)}, icon('plus'),
+        h('button', {class: 'button ghost small', hidden: readOnly, onClick: () => actions.addPort(node.id, side)}, icon('plus'),
           side === 'inputs' ? 'Add input' : 'Add output')),
-      ports.length ? h('ul', {class: 'dz-port-list'}, ports.map((port) => portRow(actions, node, side, port)))
+      ports.length ? h('ul', {class: 'dz-port-list'}, ports.map((port) => portRow(actions, node, side, port, readOnly)))
         : h('div', {class: 'dz-port-empty'}, side === 'inputs' ? 'No input ports. Inputs drive one runtime value '
           + 'or file of this operation.' : 'No output ports. Outputs publish an artifact or a value inside one.'));
   };
@@ -94,19 +94,20 @@ function exposeSection(ctx, model, actions, node, token, isCurrent) {
           h('span', {class: 'muted'}, reference ? 'reference' : short(item.current))),
         driven.has(item.target) ? h('span', {class: 'badge info'}, 'connected')
           : reference ? h('span', {class: 'badge'}, 'linked')
-            : h('button', {class: 'button ghost small', disabled: !exposable,
+            : model.writable() ? h('button', {class: 'button ghost small', disabled: !exposable,
               title: 'Expose as a template parameter', onClick: () => actions.expose(node.id, item)},
-            'Expose'));
+            'Expose') : null);
     })) : h('div', {class: 'muted'}, 'This operation has no numeric or file inputs.'));
   });
-  return section('Expose as parameter', h('p', {class: 'hint'}, 'Literal runtime inputs can become template '
-    + 'parameters that users set in a case file.'), list);
+  return section(model.writable() ? 'Expose as parameter' : 'Runtime inputs',
+    model.writable() ? h('p', {class: 'hint'}, 'Literal runtime inputs can become template parameters.') : null, list);
 }
 
 export function nodePanel(ctx, model, actions, node, token) {
   if (!node) {
     return h('div', {class: 'dz-inspector-body'});
   }
+  const readOnly = !model.writable();
   const info = identity(node.provider);
   const loops = model.loopsOf(model.store.get().projection, {node: node.id});
   const others = model.store.get().projection.nodes.map((item) => item.id).filter((id) => id !== node.id);
@@ -146,10 +147,10 @@ export function nodePanel(ctx, model, actions, node, token) {
     h('div', {class: 'dz-button-row'},
       h('button', {class: 'button primary', onClick: () => actions.openWorkbench(node.id)}, icon('adaptor'),
         'Open in Workbench'),
-      h('button', {class: 'button', onClick: () => actions.duplicate(node.id)}, 'Duplicate'),
-      h('button', {class: 'button danger', onClick: () => actions.removeOperations([node.id])}, 'Remove')),
+      h('button', {class: 'button', hidden: readOnly, onClick: () => actions.duplicate(node.id)}, 'Duplicate'),
+      h('button', {class: 'button danger', hidden: readOnly, onClick: () => actions.removeOperations([node.id])}, 'Remove')),
     section('Identity',
-      h('div', {class: 'field'}, h('label', {}, 'Instance ID'),
+      h('div', {class: 'field', hidden: readOnly}, h('label', {}, 'Instance ID'),
         h('div', {class: 'dz-inline'}, rename, h('button', {class: 'button', onClick: submit}, 'Rename')),
         renameError),
       h('dl', {class: 'kv'},
@@ -157,6 +158,6 @@ export function nodePanel(ctx, model, actions, node, token) {
         h('dt', {}, 'Document'), h('dd', {class: 'mono'}, node.documentVersion),
         h('dt', {}, 'Nodes'), h('dd', {}, String(node.nodeCount)),
         h('dt', {}, 'Order'), h('dd', {}, `#${node.order + 1} in declaration order`))),
-    portsSection(actions, node),
+    portsSection(actions, node, readOnly),
     exposeSection(ctx, model, actions, node, token, isCurrent));
 }

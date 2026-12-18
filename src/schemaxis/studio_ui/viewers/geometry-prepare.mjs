@@ -165,6 +165,15 @@ export function prepareGeometry(data) {
   const bounds = populated
     ? {minimum: normalise(minimum), maximum: normalise(maximum)}
     : {minimum: [-1, -1, -1], maximum: [1, 1, 1]};
+  const objectRanges = new Map();
+  for (const [kind, elements] of Object.entries({faces, lines: edges, dots: vertices})) {
+    for (const {object, index} of elements) {
+      if (!objectRanges.has(object)) objectRanges.set(object, {});
+      const ranges = objectRanges.get(object);
+      if (!ranges[kind]) ranges[kind] = [index - 0.25, index + 0.25];
+      else ranges[kind][1] = index + 0.25;
+    }
+  }
   return {
     revision: data.revision,
     document: data.document,
@@ -173,6 +182,7 @@ export function prepareGeometry(data) {
     edges,
     vertices,
     elements: [...faces, ...edges, ...vertices],
+    objectRanges,
     triangleCount,
     segmentCount,
     positions,

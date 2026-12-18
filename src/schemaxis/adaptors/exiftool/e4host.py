@@ -26,6 +26,7 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import cancellation_requested, execution_deadline, remaining_timeout
 from schemaxis.errors import fail
+from schemaxis.native_command import matches_isolated_launcher
 
 OPERATIONS = tuple(options.E4_HOST_OPTIONS)
 VERSION = legacy.VERSION
@@ -1105,7 +1106,7 @@ def check_stages(directory, retained_executable, specs):
         interpreter = submission.get('interpreter', {}).get('executable') if isinstance(submission, dict) and isinstance(submission.get('interpreter'), dict) else None
         if not isinstance(interpreter, str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand') != [interpreter, str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0:
             fail('VERIFICATION_FAILED', 'native command/completion differs', stage)
-        if legacy.bounded(path).decode() != editing.launcher(stage, command, names):
+        if not matches_isolated_launcher(legacy.bounded(path).decode(), editing.launcher, stage, command, names):
             fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
         if not legacy.same_json(read_json(directory, stage + '-inputs.json'), {'files': {n: digest_of(directory, n if not n.startswith(STAGE + '/') else stage_path_of(directory, n), limit_of(n)) for n in names}}):
             fail('VERIFICATION_FAILED', 'native input binding differs', stage)

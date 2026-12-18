@@ -148,7 +148,7 @@ export function createActions(ctx, model, {getCanvas}) {
   };
 
   actions.openWorkbench = (id) => {
-    ctx.bus.emit('open-operation', {document: model.documentId, operation: id});
+    ctx.bus.emit('open-operation', {document: model.documentId, operation: id, ...(model.readOnly ? {readOnly: true} : {})});
   };
 
   async function savePorts(operation, ports, title) {
@@ -251,5 +251,10 @@ export function createActions(ctx, model, {getCanvas}) {
   actions.undo = () => model.history('undo');
   actions.redo = () => model.history('redo');
 
+  for (const name of Object.keys(actions)) {
+    if (name === 'openWorkbench') continue;
+    const action = actions[name];
+    actions[name] = (...args) => model.writable() ? action(...args) : undefined;
+  }
   return actions;
 }

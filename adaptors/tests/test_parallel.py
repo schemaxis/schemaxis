@@ -31,18 +31,26 @@ class ParallelSelection(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    @mock.patch.object(parallel, 'identify', return_value=('5.13.3', None))
-    def test_probe_matches_launch_and_cache_distinguishes_rank_counts(self, identify):
+    @mock.patch.object(parallel, 'launcher_version', return_value='test MPI launcher')
+    @mock.patch.object(parallel, 'identify', return_value=({'version': '5.13.3', 'build': 'test build'}, None))
+    def test_probe_matches_launch_and_cache_distinguishes_rank_counts(self, identify, launcher_version):
         cache = {}
         for ranks in (2, 2, 3):
             launch = parallel.selection(self.app, {}, ranks, cache)
             flags = ['-n', str(ranks), str(self.chosen / 'pvbatch'), '--force-offscreen-rendering']
-            self.assertEqual(launch, {'program': str(self.chosen / 'mpiexec'), 'flags': flags,
-                                      'ranks': ranks, 'version': '5.13.3', 'licence': 'not-required'})
+            self.assertEqual(launch['program'], str(self.chosen / 'mpiexec'))
+            self.assertEqual(launch['flags'], flags)
+            self.assertEqual(launch['ranks'], ranks)
+            self.assertEqual(launch['version'], '5.13.3')
+            self.assertEqual(launch['licence'], 'not-required')
+            self.assertEqual(launch['runtimeIdentity']['build'], 'test build')
+            self.assertEqual(launch['compatibility']['status'], 'compatible')
+            self.assertEqual(launch['mpiLauncherVersion'], 'test MPI launcher')
             identify.assert_called_with(launch['program'], tuple(flags),
                                         str(Path(parallel.__file__).with_name('identify_parallel.py')),
-                                        arguments=(str(ranks),))
+                                        arguments=(str(ranks),), details=True)
         self.assertEqual(identify.call_count, 2)
+        launcher_version.assert_called_once_with(str(self.chosen / 'mpiexec'))
 
     @mock.patch.object(parallel, 'identify', side_effect=AssertionError('unexpected probe'))
     def test_opt_out_resolves_only_and_never_borrows_an_executable_from_path(self, identify):
@@ -54,7 +62,7 @@ class ParallelSelection(unittest.TestCase):
             parallel.selection(self.app, {}, 2, None)
         self.assertEqual(raised.exception.code, 'APPLICATION_NOT_FOUND')
 
-    @mock.patch.object(parallel, 'identify', side_effect=[('5.12.0', None), (None, 'no MPI world')])
+    @mock.patch.object(parallel, 'identify', side_effect=[({'version': '5.13.2'}, None), (None, 'no MPI world')])
     def test_explicit_installation_cannot_fall_back_to_another(self, identify):
         for code in ('UNSUPPORTED_APPLICATION_VERSION', 'APPLICATION_INCOMPATIBLE'):
             with self.assertRaises(Fault) as raised:
@@ -62,6 +70,7 @@ class ParallelSelection(unittest.TestCase):
             self.assertEqual(raised.exception.code, code)
             candidate, = raised.exception.observed['candidates']
             self.assertEqual(candidate['program'], str(self.chosen / 'mpiexec'))
+            self.assertEqual(candidate['status'], 'unsupported' if code == 'UNSUPPORTED_APPLICATION_VERSION' else 'unknown')
 
     def test_unqualified_exports_are_refused_even_without_readiness(self):
         for encoding in ('csv', 'vtu'):

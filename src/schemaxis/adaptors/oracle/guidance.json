@@ -88,29 +88,6 @@
           ]
         },
         "/properties/tables/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/external",
-                "label": "External"
-              },
-              {
-                "path": "/source",
-                "label": "Source",
-                "style": "omit"
-              },
-              {
-                "path": "/primaryKey",
-                "label": "Primary key"
-              }
-            ],
-            "multiMode": {
-              "rationale": "Each named table retains a separate schema and its own source policy."
-            },
-            "naming": {
-              "prefix": "table"
-            }
-          },
           "status": "reviewed",
           "explanation": "Describe one table: its columns, keys, constraints and, optionally, the captured file that supplies its rows.",
           "sources": [
@@ -234,32 +211,6 @@
           ]
         },
         "/$defs/table/properties/columns/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/type",
-                "label": "Type"
-              },
-              {
-                "path": "/length",
-                "label": "Length"
-              },
-              {
-                "path": "/precision",
-                "label": "Precision"
-              },
-              {
-                "path": "/scale",
-                "label": "Scale"
-              }
-            ],
-            "naming": {
-              "prefix": "column"
-            },
-            "multiMode": {
-              "rationale": "Each named column independently describes its own SQL type."
-            }
-          },
           "status": "reviewed",
           "explanation": "One typed column with its nullability and conversion policies.",
           "sources": [
@@ -267,7 +218,6 @@
           ]
         },
         "/$defs/table/properties/primaryKey": {
-          "control": {"kind": "document-entries", "collection": "/columns", "field": "name", "scopeDepth": 2},
           "status": "reviewed",
           "explanation": "The column names that uniquely identify a row, in key order. Primary-key columns are never nullable. Every table needs one so that readback order and merges are well defined.",
           "sources": [
@@ -417,19 +367,6 @@
           "defaultMeaning": "reject"
         },
         "/$defs/unique": {
-          "authoring": {
-            "identityField": false,
-            "instanceFields": [
-              {
-                "path": "/columns",
-                "label": "Columns"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Declare a different ordered set of columns as a unique constraint on the same table."
-            }
-          },
           "status": "reviewed",
           "explanation": "A unique key over one or more columns.",
           "sources": [
@@ -437,7 +374,6 @@
           ]
         },
         "/$defs/unique/properties/columns": {
-          "control": {"kind": "document-entries", "collection": "/columns", "field": "name", "scopeDepth": 2},
           "status": "reviewed",
           "explanation": "The columns of the key, in order, without repeats.",
           "sources": [
@@ -452,31 +388,6 @@
           ]
         },
         "/$defs/foreignKey": {
-          "authoring": {
-            "identityField": false,
-            "instanceFields": [
-              {
-                "path": "/columns",
-                "label": "Local columns"
-              },
-              {
-                "path": "/table",
-                "label": "Referenced table"
-              },
-              {
-                "path": "/references",
-                "label": "Referenced columns"
-              },
-              {
-                "path": "/onDelete",
-                "label": "On delete"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Declare an independent foreign key with its ordered local and referenced columns. The planner checks compatible keys and cycles."
-            }
-          },
           "status": "reviewed",
           "explanation": "A reference from this table's columns to the primary key or a unique key of another declared table. A row with any NULL in the local columns is not checked, as in Oracle.",
           "sources": [
@@ -484,7 +395,6 @@
           ]
         },
         "/$defs/foreignKey/properties/columns": {
-          "control": {"kind": "document-entries", "collection": "/columns", "field": "name", "scopeDepth": 2},
           "status": "reviewed",
           "explanation": "Local columns that hold the reference, in the same order as references.",
           "sources": [
@@ -591,7 +501,6 @@
           ]
         },
         "/$defs/inspection/properties/names": {
-          "control": {"kind": "inspected-entries", "source": "/version", "field": "names", "documentSource": true, "native": true},
           "status": "reviewed",
           "explanation": "Restrict the snapshot to these object names (lower-case spelling of the Oracle name). Empty means everything in the schema.",
           "sources": [
@@ -652,28 +561,6 @@
           "defaultMeaning": "No windows."
         },
         "/$defs/report/properties/windows/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/function",
-                "label": "Function"
-              },
-              {
-                "path": "/argument",
-                "label": "Argument"
-              },
-              {
-                "path": "/partitionBy",
-                "label": "Partition by"
-              }
-            ],
-            "multiMode": {
-              "rationale": "Each named window independently produces a column with its own scope."
-            },
-            "naming": {
-              "prefix": "window"
-            }
-          },
           "status": "reviewed",
           "explanation": "One window column.",
           "sources": [
@@ -820,25 +707,6 @@
           "defaultMeaning": "None."
         },
         "/$defs/select/properties/measures/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/function",
-                "label": "Function"
-              },
-              {
-                "path": "/argument",
-                "label": "Argument",
-                "style": "omit"
-              }
-            ],
-            "multiMode": {
-              "rationale": "Each named measure evaluates its own argument and aggregate."
-            },
-            "naming": {
-              "prefix": "measure"
-            }
-          },
           "status": "reviewed",
           "explanation": "One aggregate.",
           "sources": [
@@ -861,22 +729,6 @@
           ]
         },
         "/$defs/select/properties/columns/items": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/operand",
-                "label": "Operand",
-                "nameField": "column"
-              }
-            ],
-            "multiMode": {
-              "rationale": "Each projection gives one selected expression its own output column Name."
-            },
-            "naming": {
-              "prefix": "column"
-            },
-            "identityField": "name"
-          },
           "status": "reviewed",
           "explanation": "One named output column.",
           "sources": [
@@ -1082,37 +934,6 @@
           ]
         },
         "/$defs/derived": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/function",
-                "label": "Function"
-              },
-              {
-                "path": "/arguments",
-                "label": "Arguments",
-                "style": "omit"
-              },
-              {
-                "path": "/digits",
-                "label": "Digits"
-              },
-              {
-                "path": "/path",
-                "label": "JSON path",
-                "style": "omit"
-              }
-            ],
-            "naming": {
-              "prefix": "computed"
-            },
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Add a separately named computed expression in the owning query or statement. The planner checks resolved operands and precedence."
-            },
-            "identityField": "name",
-            "identityStyle": "label"
-          },
           "status": "reviewed",
           "explanation": "A named value computed per row from operands with a closed function. NUMBER arithmetic keeps 38 significant digits; NULL inputs give NULL except for coalesce, concat and conditional.",
           "sources": [
@@ -1176,23 +997,6 @@
           "defaultMeaning": "error"
         },
         "/$defs/condition": {
-          "authoring": {
-            "instanceFields": [
-              {
-                "path": "/combine",
-                "label": "Combine"
-              },
-              {
-                "path": "/terms",
-                "label": "Terms",
-                "nameField": "operator"
-              }
-            ],
-            "naming": {
-              "prefix": "condition"
-            },
-            "identityField": "name"
-          },
           "status": "reviewed",
           "explanation": "A named predicate: terms combined with and/or, optionally negated. SQL three-valued logic applies; only TRUE keeps a row.",
           "sources": [
@@ -1390,7 +1194,6 @@
           ]
         },
         "/$defs/window/properties/partitionBy": {
-          "control": {"kind": "inspected-entries", "source": "/version", "field": "partitionBy", "documentSource": true},
           "status": "reviewed",
           "explanation": "Output columns that split rows into independent groups for the window.",
           "sources": [
@@ -1540,7 +1343,6 @@
           ]
         },
         "/$defs/step/properties/columns": {
-          "control": {"kind": "document-entries", "collection": "/tables", "field": "name", "qualified": {"ownerField": "name", "members": "columns", "activeAt": ["/table"], "activeDepth": 3, "unqualified": true}},
           "status": "reviewed",
           "explanation": "The column order of each row in rows. Every NOT NULL column must be listed because the adaptor declares no defaults.",
           "sources": [
@@ -1693,23 +1495,6 @@
           ]
         },
         "/$defs/assignment": {
-          "authoring": {
-            "identityField": false,
-            "instanceFields": [
-              {
-                "path": "/column",
-                "label": "Column"
-              },
-              {
-                "path": "/value",
-                "label": "Value"
-              }
-            ],
-            "multiMode": {
-              "validatePlan": true,
-              "rationale": "Assign another column within the same statement. The planner checks the target column and expression type."
-            }
-          },
           "status": "reviewed",
           "explanation": "Set one column of the matched rows to a value.",
           "sources": [

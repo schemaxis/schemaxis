@@ -1,13 +1,22 @@
 # Copyright (C) 2026 David L F Gaden
 """Output identity, spatial placement and interruption-aware companion checks."""
+from functools import reduce
 import json
+import math
+from operator import add
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from schemaxis.publication_metadata import publish_artifacts, verify, camera_mapping
 from schemaxis.core.faults import SchemaxisError
+
+
+def sequential_sum(values):
+    """Float addition as used by the application's Python 3.10 interpreter."""
+    return reduce(add, values, 0)
 
 
 class MetadataTests(unittest.TestCase):
@@ -123,6 +132,15 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(json.loads((root/'dataset.pvtu.metadata.json').read_text())['size']['bundleBytes'], 11)
             (root/'linked').symlink_to(root/'piece.vtu')
             with self.assertRaises(SchemaxisError): publish_artifacts(root, [{'file': str(root/'linked')}])
+
+    def test_orbit_metadata_is_identical_across_python_summation_versions(self):
+        camera = {'position': [-4.510381450794986, 13.276311449430901, 6.739170123616381],
+                  'focalPoint': [2,2,2], 'up': [0,0,1], 'parallel': True, 'scale': 3.81051177665153}
+        with patch('schemaxis.publication_metadata.sum', math.fsum, create=True):
+            host = camera_mapping(camera, [800,600])
+        with patch('schemaxis.publication_metadata.sum', sequential_sum, create=True):
+            application = camera_mapping(camera, [800,600])
+        self.assertEqual(application, host)
 
     def test_orthographic_slice_corners(self):
         camera = {'position': [0,0,10], 'focalPoint': [0,0,0], 'up': [0,1,0], 'parallel': True, 'scale': 2}

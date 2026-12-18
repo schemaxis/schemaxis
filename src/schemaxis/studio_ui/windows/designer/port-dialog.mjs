@@ -93,8 +93,6 @@ export async function portDialog(ctx, model, operation, side, {existingName, exi
   const ports = (model.store.get().projection.ports[operation] || {})[side] || {};
   const taken = Object.keys(ports).filter((name) => name !== existingName);
   const name = h('input', {class: 'input', name: 'portName', value: existingName || '', spellcheck: 'false'});
-  let editedName = Boolean(existingName);
-  name.addEventListener('input', () => { editedName = true; });
   const error = h('div', {class: 'error-text', role: 'alert'});
   const data = dataFields(existing && existing.data);
   const body = [];
@@ -125,7 +123,7 @@ export async function portDialog(ctx, model, operation, side, {existingName, exi
     ], (item) => {
       target = item.target;
       kind = item.kind;
-      if (!editedName) {
+      if (!name.value || !existingName) {
         name.value = uniqueId(item.name, taken);
       }
       if (item.dataKindKnown && item.dataKinds.length === 1 && !data.kind.value) {
@@ -146,7 +144,7 @@ export async function portDialog(ctx, model, operation, side, {existingName, exi
         + (item.nodeKinds.length ? ` · ${item.nodeKinds.join(', ')}` : '')),
     ], (item) => {
       artifact.value = String(item.artifact);
-      if (!editedName) {
+      if (!existingName) {
         name.value = uniqueId(item.name, taken);
       }
       const known = item.nodeKinds.find((value) => DATA_KINDS.includes(value));

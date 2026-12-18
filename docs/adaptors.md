@@ -182,6 +182,13 @@ must detect missing, changed or mismatched results. Successful process exit or f
 existence alone does not establish correctness. The scheduler rechecks authored
 inputs, handoff evidence, resources and adaptor verification before reuse.
 
+On Linux, Application Setup can give each native adaptor its own library search
+directories. Use the shared runners or `schemaxis.native_command.execute` to
+carry that setting into the child process. A custom launcher can use
+`schemaxis.configuration.native_environment` for a specific provider. External
+adaptors can opt in with `linuxLibraryDirectories: true` in their manifest once
+their launch paths honour the setting.
+
 `publication-metadata.json` is reserved for the shared publication manifest in
 every run and nested run directory. Adaptors must not use that name for their own
 artifacts or unrelated data. See the [output metadata contract](output-metadata.md).
@@ -276,7 +283,5 @@ the closed [identity/reference policy](identity-authoring.md#adaptor-policy-cont
 The host validates policy data against the literal schema and projects declared
 ports, including generated operations. Policies define semantic reference paths;
 the host never infers identity from arbitrary strings or imports a native runtime.
-Non-graph routes whose nodes are closed zero-input sources use the explicit
-no-container spelling; Calc is the first such route.
 The initial consumer is a pure rename preview, with durable integration separately
 gated on resident-state and history support. Unpolicied routes remain unsupported.

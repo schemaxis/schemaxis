@@ -11,9 +11,6 @@ const toggleRow = async (s, row) => {
  await s.clickSelector(selector);
 };
 const batchOpen = (s, open=true) => s.evaluate(`document.querySelector('.multi-mode-batch').open=${open}`);
-const batchEntry = (s, text, action) => s.evaluate(`[...document.querySelectorAll('.multi-mode-batch-picker .reader-entry')]
-  .find(row => row.querySelector('code').textContent.endsWith(${JSON.stringify(text)}))
-  .querySelector('button:${action === 'Delete' ? 'last' : 'first'}-child').click()`);
 const source='window.studio.windows.active().window.editor.getDocument()';
 test('extractBlock multi-mode applies four ordinary elements atomically, preserves references, cancels and undoes', {timeout:120000}, async()=>{
  const s=await launch({provider:'paraview'});
@@ -31,10 +28,6 @@ test('extractBlock multi-mode applies four ordinary elements atomically, preserv
   await button(s,'Delete','.multi-mode-batch-picker .reader-entry');
   await value(s,'Batch.Blocks entry','internalMesh, WT_wall_XP, WT_wall_XM, Inlet');
   await button(s,'Add entry','.multi-mode-batch-picker .reader-add');
-  await button(s,'One instance per selected item');
-  assert.match(await s.evaluate('document.querySelector(".multi-mode [role=alert]").textContent'),/already uses .*internalMesh/);
-  assert.equal(await s.evaluate('document.querySelectorAll(".multi-mode-row").length'),1);
-  await batchEntry(s,'internalMesh','Delete');
   await button(s,'One instance per selected item');
   assert.equal(await s.evaluate('document.querySelectorAll(".multi-mode-row").length'),4);
   assert.deepEqual(await s.evaluate(`[...document.querySelectorAll('.multi-mode-row input[aria-label$=" Name"]')].map(e=>e.value)`),
@@ -246,7 +239,6 @@ test('four selected items become four compact instances; clickable headers prese
   assert.ok(await s.evaluate(`[...document.querySelectorAll('.multi-mode-row')].every(e=>e.getBoundingClientRect().height<100)`));
   await button(s,'One instance per selected item');
   assert.equal(await s.evaluate('document.querySelectorAll(".multi-mode-row").length'),4,'repeating selected-item split adds no duplicate instances');
-  assert.match(await s.evaluate('document.querySelector(".multi-mode [role=alert]").textContent'),/already uses .*internalMesh/);
   if(process.env.SCHEMAXIS_MULTI_FRESH_SCREENSHOT){
    await batchOpen(s,false);
    await s.evaluate(`document.querySelector('.multi-mode').scrollIntoView({block:'start'})`);
@@ -262,8 +254,6 @@ test('four selected items become four compact instances; clickable headers prese
   assert.equal(await s.evaluate('document.querySelector(".multi-mode-row-editor").hidden'),true);
   assert.match(await s.evaluate('document.querySelector(".multi-mode-summary-items").textContent'),/internalMesh.*secondary.*third/);
   assert.equal(await s.evaluate('document.querySelector(".multi-mode-summary-name").textContent'),'myInternal');
-  await batchOpen(s);
-  for (const entry of ['WT_wall_XP','WT_wall_XM','Inlet']) await batchEntry(s,entry,'Delete');
   await button(s,'One instance per selected item');
   assert.equal(await s.evaluate('document.querySelectorAll(".multi-mode-row").length'),5,'edited group is retained when batch selection still asks for a separate internalMesh');
   await toggleRow(s,2);

@@ -9,6 +9,7 @@ from schemaxis.spatial_rename import rename
 from schemaxis.spatial_actions import spatial_check, spatial_eval
 from schemaxis.pipeline import DefinitionGraph
 from schemaxis.filters import catalogue
+from schemaxis.core.faults import SchemaxisError
 from test_spatial_actions import Backend
 
 
@@ -38,11 +39,11 @@ class LiveDataTests(unittest.TestCase):
         self.live = LiveDataSession(self.temp.name, FakeProcess)
         self.addCleanup(self.live.close)
         self.doc = {'version':'schemaxis/1','nodes':[{'id':'ball','filter':'sphere'},{'id':'other','filter':'sphere'}]}
-    def load(self, nodes):
+    def load(self, nodes, **extra):
         # Host planning is real. Only executable discovery and native execution are replaced.
         with patch('schemaxis.adaptors.paraview.integration.extentsSetup',
                    side_effect=lambda d,l:(DefinitionGraph(d,catalogue()),'/test/pvpython',[])):
-            return self.live.load({'input':self.doc,'nodes':nodes})
+            return self.live.load({'input':self.doc,'nodes':nodes, **extra})
     def test_retains_handles_observations_and_new_names_without_reloading(self):
         self.load(['ball'])
         client = next(iter(self.live.workers.values()))['client']
@@ -66,6 +67,25 @@ class LiveDataTests(unittest.TestCase):
         changed=copy.deepcopy(self.doc);changed['nodes'][0]['options']={'radius':2}
         self.assertIsNone(self.live.observations({'input':changed}))
         self.assertIsNotNone(self.live.observations({'input':self.doc}))
+    def test_only_sweeps_used_by_the_source_invalidate_its_observations(self):
+        self.doc['sweeps'] = [{'name': 'radii', 'values': [1, 2]}]
+        self.doc['nodes'][1]['options'] = {'radius': {'$sweep': 'radii'}}
+        self.load(['ball', 'other'])
+        self.doc['sweeps'].append({'name': 'track', 'series': {'start': 0, 'end': 4, 'count': 3}})
+        self.doc['definitions'] = {'b': {'$expr': 'extents(ball)'}, 'o': {'$expr': 'extents(other)'}}
+        request = {'input': self.doc}
+        self.assertEqual([record['state'] for record in self.live.evaluate(request)['records']],
+                         ['resolved', 'resolved'])
+        self.doc['sweeps'][0]['values'][0] = 3
+        self.assertEqual([record['state'] for record in self.live.evaluate(request)['records']],
+                         ['resolved', 'unresolved'])
+    def test_document_pointer_to_a_sweep_sample_invalidates_observations(self):
+        self.doc['sweeps'] = [{'name': 'radii', 'values': [1, 2]}]
+        self.doc['nodes'][0]['options'] = {'radius': {'$document': '/sweeps/0/values/0'}}
+        self.load(['ball'])
+        self.assertIsNotNone(self.live.observations({'input': self.doc}))
+        self.doc['sweeps'][0]['values'][0] = 3
+        self.assertIsNone(self.live.observations({'input': self.doc}))
     def test_distinct_sources_stay_resident_until_explicit_unload(self):
         self.load(['ball'])
         first = next(iter(self.live.workers.values()))['client']
@@ -75,6 +95,32 @@ class LiveDataTests(unittest.TestCase):
         self.assertFalse(first.closed)
         self.live.unload()
         self.assertTrue(first.closed)
+
+    def test_unfinished_line_and_unused_sweep_do_not_block_loading_a_source(self):
+        self.doc['nodes'].append({'id': 'line', 'filter': 'line', 'options': {
+            'start': {'$fill': 'start', 'type': 'vector3', 'label': 'Point 1 (start)'},
+            'end': [0, 0, 1],
+        }})
+        self.doc['dimensions'] = {
+            'smallRadius': 1,
+            'left': [{'$expr': 'extents(ball).min.x'}, 0, 0],
+            'right': [{'$document': '/dimensions/left/0'}, 1, 0],
+        }
+        self.doc['sweeps'] = [
+            {'name': 'unfinished', 'series': {'start': {'$expr': 'right'}, 'end': 1, 'count': 2}},
+            {'name': 'radii', 'series': {'start': {'$expr': 'smallRadius'}, 'end': 2, 'count': 2}},
+        ]
+        self.doc['nodes'][1]['options'] = {'radius': {'$sweep': 'radii'}}
+        rows = self.live.selection({'input': self.doc})['nodes']
+        self.assertEqual(rows[-1]['unfilled'], ['Point 1 (start)'])
+        with self.assertRaises(SchemaxisError) as caught:
+            self.load(['line'])
+        self.assertEqual(caught.exception.fault.code, 'UNFILLED_VALUES')
+        result = self.load(['ball', 'other'], state={'indices': {'radii': 1}})
+        self.assertTrue(result['liveData']['enabled'])
+        self.assertEqual([item['node'] for item in result['observations']['extents']], ['ball', 'other'])
+        worker = next(iter(self.live.workers.values()))['client'].worker
+        self.assertEqual(worker.active.values['other']['radius'], 2)
     def test_downstream_settings_reuse_upstream_native_handles(self):
         self.doc['nodes'][1] = {'id':'other','filter':'surface','inputs':{'input':'ball'}}
         self.load(['other'])
@@ -110,6 +156,44 @@ class LiveDataTests(unittest.TestCase):
         self.assertEqual(self.refresh()['records'][0]['state'], 'unresolved')
         self.assertEqual(len(self.live.workers), 1)
         self.assertIs(client.worker.active.handles['ball'], ball)
+
+    def test_case_time_is_bound_to_source_recipe_and_reused_during_refresh(self):
+        self.doc['times'] = {'source': 'ball', 'select': {'latest': 1}}
+        self.doc['nodes'].append({'id': 'skin', 'filter': 'surface', 'inputs': {'input': 'other'}})
+        self.doc['definitions'] = {'region': {'$expr': 'inflate(extents(skin), time)'}}
+        with patch('schemaxis.adaptors.paraview.integration.extentsTimes', return_value=[0.25]) as inspect:
+            self.refresh()
+            inspect.assert_not_called()
+            loaded = self.load(['other'])
+            self.assertEqual(inspect.call_count, 1)
+            self.assertEqual(loaded['observations']['inputDigest'], loaded['inputDigest'])
+            self.assertEqual(loaded['observations']['extents'][0]['caseTime'], 0.25)
+            client = next(iter(self.live.workers.values()))['client']
+            self.assertEqual(set(client.worker.active.handles), {'other'})
+            handle = client.worker.active.handles['other']
+            reply = self.refresh()
+            self.assertEqual(reply['records'][0]['state'], 'resolved')
+            self.assertIs(client.worker.active.handles['other'], handle)
+            self.assertEqual(inspect.call_count, 1)
+            self.doc['nodes'][0]['options'] = {'radius': 2}
+            self.assertIsNone(self.live.observations({'input': self.doc}))
+            self.assertEqual(self.refresh()['records'][0]['state'], 'unresolved')
+            self.assertEqual(inspect.call_count, 1)
+
+    def test_reloading_a_case_discards_older_time_measurements(self):
+        self.doc['times'] = {'source': 'ball', 'select': {'latest': 3}}
+        with patch('schemaxis.adaptors.paraview.integration.extentsTimes',
+                   side_effect=[[1.0, 2.0, 3.0], [2.0, 3.0]]) as inspect:
+            for index in range(3):
+                self.load(['ball', 'other'], state={'timeIndex': index})
+            self.live.unload()
+            self.assertEqual(len(self.live.observations({'input': self.doc})['extents']), 2)
+            self.load(['other'])
+            observed = self.live.observations({'input': self.doc})['extents']
+            self.assertEqual([(item['node'], item['caseTime']) for item in observed], [('other', 2.0)])
+            for index in (1, 2):
+                self.assertIsNone(self.live.observations({'input': self.doc, 'state': {'timeIndex': index}}))
+            self.assertEqual(inspect.call_count, 2)
 
     def test_refresh_after_unload_keeps_cache_without_restarting(self):
         self.load(['ball'])

@@ -24,7 +24,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import Fault, SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.exiftool/1'
 OPERATION = 'inventoryPhotos'
@@ -288,7 +290,7 @@ def commands(script, p):
 def stage_inputs(stage, p): return [photo_file(x) for x in p['photos']] if stage in ('extract', 'repeat') else []
 
 
-def launcher(directory, stage, command, p):
+def launcher(directory, stage, command, p, *, library_aware=False):
     """Trusted launcher: binds inputs by hash, fixes a clean environment and resource caps, never trusts ambient Perl or ExifTool configuration."""
     environment = {'LANG': 'C', 'LC_ALL': 'C', **({'LD_TRACE_LOADED_OBJECTS': '1'} if stage == 'libraries' else {})}
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'
@@ -300,7 +302,8 @@ def launcher(directory, stage, command, p):
         + '        h=hashlib.sha256();count=0\n        for block in iter(lambda:stream.read(1<<20),b""):\n            count+=len(block);h.update(block)\n'
         + '        if count!=info.st_size: raise ValueError("native input changed while read")\n    bindings["files"][name]=h.hexdigest()\n'
         + f'Path({stage + "-inputs.json"!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
-        + 'os.execve(command[0],command,dict(environment))\n')
+        + 'os.execve(command[0],command,' + isolated_environment_source('dict(environment)', library_aware=library_aware)
+        + ')\n')
 
 
 def qualified_runtime(directory, code='UNSUPPORTED_NATIVE_VERSION'):
@@ -486,8 +489,8 @@ def run(document, directory, *, executable=None, timeout=300):
         del captured
         checkpoint();runtime = None
         for stage, command in commands(executable, p).items():
-            path = directory / (stage + '-launcher.py');path.write_text(launcher(directory, stage, command, p))
-            execute([sys.executable, str(path)], directory, stage, deadline - time.monotonic(), {'LANG': 'C.UTF-8'})
+            path = directory / (stage + '-launcher.py');write_isolated_launcher(path, launcher, directory, stage, command, p)
+            execute([sys.executable, str(path)], directory, stage, deadline - time.monotonic(), {'LANG': 'C.UTF-8'}, isolated=True)
             if stage == 'version': qualified_runtime(directory)
             if stage == 'modules': runtime = runtime_identity(directory, executable, checkpoint)
         checkpoint()
@@ -541,7 +544,7 @@ def verify(directory, require_result=True, *, executable=None):
             submission = read(directory, stage + '-submission.json');path = directory / (stage + '-launcher.py')
             interpreter = submission.get('interpreter', {}).get('executable') if isinstance(submission, dict) and isinstance(submission.get('interpreter'), dict) else None
             if not isinstance(interpreter, str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand') != [interpreter, str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0: fail('VERIFICATION_FAILED', 'native command/completion differs', stage)
-            if bounded(path).decode() != launcher(directory, stage, command, p): fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command, p): fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
             bindings = read(directory, stage + '-inputs.json');expected = {'files': {n: digest(directory, n, evidence_limit(n)) for n in stage_inputs(stage, p)}}
             if not same_json(bindings, expected): fail('VERIFICATION_FAILED', 'native photo input binding differs', stage)
         if receipt['runtime'] != qualified_runtime(directory, 'VERIFICATION_FAILED'): fail('VERIFICATION_FAILED', 'require qualified ExifTool 13.55 runtime identity')

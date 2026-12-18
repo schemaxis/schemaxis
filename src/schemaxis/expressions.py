@@ -194,16 +194,18 @@ def adaptor_of(document):
 class EntryBinding(expr.Binding):
     """A named entry of dimensions, settings or definitions."""
 
-    def __init__(self, scope, section, key, kind, known, shape, profile):
+    def __init__(self, scope, section, key, kind, known, shape, profile, raw, path):
         dependencies = profile.dependencies | {('entry', scope.kind, section, key)}
         super().__init__(kind, profile.phase, dependencies, known, shape, f'{section}.{key}')
         self.scope = scope
         self.section = section
         self.key = key
         self.profile = profile
+        self.raw = raw
+        self.path = path
 
     def read(self, state):
-        return self.scope.entry_value(self.section, self.key, state)
+        return self.scope.part_value(self.raw, self.path, state)
 
 
 class AxisBinding(expr.Binding):
@@ -370,7 +372,8 @@ class SweepFunction(expr.HostFunction):
         first, second = checker.check(call.arguments[0]), checker.check(call.arguments[1])
         checker.require(first, call.arguments[0], SCALAR, VECTOR)
         checker.require(second, call.arguments[1], first.type)
-        self.count = self.scope.sweep_count(checker, call.arguments[2])
+        count = checker.check(call.arguments[2])
+        self.count = self.scope.sweep_count(checker, call.arguments[2], count)
         sync = None
         if len(call.arguments) == 4:
             name = call.arguments[3]
@@ -379,7 +382,7 @@ class SweepFunction(expr.HostFunction):
                                     name, function='sweep', expected=expected)
             sync = name.value
         self.axis = self.scope.sweep_axis(checker, call, self.count, sync)
-        info = checker.combine(first.type, first, second)
+        info = checker.combine(first.type, first, second, count)
         return expr.Info(first.type, max(expr.VISIT, info.phase),
                          info.dependencies | {('axis', self.axis), ('sweep', self.axis)})
 
@@ -587,8 +590,8 @@ class Scope(expr.Environment):
             return observation['extents']
         return [observation.get('bounds')]
 
-    def sweep_count(self, checker, node):
-        info = checker.check(node)
+    def sweep_count(self, checker, node, info):
+        """Read the checked constant that determines how many visits to schedule."""
         value = self.constant(checker, node, info)
         if type(value) is not int or not 1 <= value <= self.limit:
             shown = None if value is expr.MISSING else value
@@ -643,23 +646,33 @@ class Scope(expr.Environment):
             self.active.pop()
         return AxisBinding(name, kinds.pop() if len(kinds) == 1 else UNKNOWN)
 
-    def entry(self, section, key):
+    def entry(self, section, key, parts=()):
+        """Bind a named value or one of its authored components at its definition site."""
         if key not in self.sections.get(section, {}):
             return None
-        identity = (section, key)
+        identity = (section, key, tuple(parts))
         if identity in self.entries:
             return self.entries[identity]
-        label = f'{section}.{key}'
+        raw = self.sections[section][key]
+        path = pointer(pointer('', section), key)
+        for part in parts:
+            if isinstance(raw, dict) and part in raw:
+                raw = raw[part]
+            elif (isinstance(raw, list) and len(part) <= len(str(len(raw)))
+                  and re.fullmatch(r'0|[1-9][0-9]*', part) and int(part) < len(raw)):
+                raw = raw[int(part)]
+            else:
+                return None
+            path = pointer(path, part)
+        label = path if parts else f'{section}.{key}'
         if label in self.active:
             chain = self.active[self.active.index(label):] + [label]
             raise expr.ExprFault('EXPR_CYCLE', 'entries refer to each other in a loop: ' + ' → '.join(chain),
                                  chain=chain)
         self.active.append(label)
         try:
-            raw = self.sections[section][key]
-            path = pointer(pointer('', section), key)
             kind, known, shape = self.describe(raw, path)
-            binding = EntryBinding(self, section, key, kind, known, shape, self.profile(raw, path))
+            binding = EntryBinding(self, section, key, kind, known, shape, self.profile(raw, path), raw, path)
         finally:
             self.active.pop()
         self.entries[identity] = binding
@@ -686,16 +699,23 @@ class Scope(expr.Environment):
     def profile(self, value, path=None):
         return Profile(self.dependencies(value, path))
 
-    def reference(self, value):
+    def reference(self, value, path=None):
         """Entry a $document marker reads: one of this document's or, with scope workflow, the envelope's."""
         target = value.get('$document') if isinstance(value, dict) else None
-        if not isinstance(target, str) or not target.startswith('/') or set(value) - {'$document', 'scope'}:
+        if not isinstance(target, str) or set(value) - {'$document', 'scope'}:
             return None
+        if not target.startswith('/') and (path is None or 'scope' in value):
+            return None
+        from .core.documents import reference_pointer
+        try:
+            target = reference_pointer(target, path or '')
+        except SchemaxisError as error:
+            raise expr.ExprFault(error.fault.code, error.fault.message, reference=target) from None
         parts = [part.replace('~1', '/').replace('~0', '~') for part in target.split('/')[1:]]
         scope = self.workflow if value.get('scope') == 'workflow' else self if 'scope' not in value else None
-        if scope is None or len(parts) != 2 or parts[0] not in SECTIONS:
+        if scope is None or len(parts) < 2 or parts[0] not in SECTIONS:
             return None
-        return scope.entry(parts[0], parts[1])
+        return scope.entry(parts[0], parts[1], parts[2:])
 
     def dependencies(self, value, path=None):
         if isinstance(value, list):
@@ -706,7 +726,7 @@ class Scope(expr.Environment):
         if is_expression(value):
             return self.check(value['$expr'], extend(path, '$expr')).dependencies
         if '$document' in value:
-            binding = self.reference(value)
+            binding = self.reference(value, path)
             return binding.dependencies if binding is not None else frozenset()
         found = set()
         if isinstance(value.get('$sweep'), str):
@@ -773,13 +793,19 @@ class Scope(expr.Environment):
         """Type, known value and declared shape of an entry (section 5.1)."""
         if not has_markers(value):
             return expr.classify(value), value, None
+        if isinstance(value, list) and len(value) in (3, 6):
+            if all(self.describe(item, extend(path, index))[0] == SCALAR for index, item in enumerate(value)):
+                return (VECTOR if len(value) == 3 else BOX), expr.MISSING, None
         if not isinstance(value, dict):
             return UNKNOWN, expr.MISSING, None
+        if set(value) == {'min', 'max'} and all(
+                self.describe(value[part], extend(path, part))[0] == VECTOR for part in ('min', 'max')):
+            return BOX, expr.MISSING, None
         if is_expression(value):
             checked = self.check(value['$expr'], extend(path, '$expr'))
             return checked.type, checked.known, checked.shape
         if '$document' in value:
-            binding = self.reference(value)
+            binding = self.reference(value, path)
             return (UNKNOWN, expr.MISSING, None) if binding is None else (binding.type, binding.known, binding.shape)
         if '$expr' in value:
             operation = value['$expr'].get('op') if isinstance(value['$expr'], dict) else None
@@ -867,7 +893,7 @@ class Scope(expr.Environment):
             checked = self.check(value['$expr'], extend(path, '$expr'))
             return self.tree_causes(checked.text, checked.tree)
         if '$document' in value:
-            binding = self.reference(value)
+            binding = self.reference(value, path)
             return [] if binding is None else self.entry_causes(binding)
         found = []
         if isinstance(value.get('$sweep'), str):
@@ -904,9 +930,8 @@ class Scope(expr.Environment):
 
     def entry_causes(self, binding):
         """Why an entry is late, with its own name at the head of each chain."""
-        path = pointer(pointer('', binding.section), binding.key)
         return [Cause([binding.key] + cause.chain, cause.phase, cause.kind, cause.detail)
-                for cause in binding.scope.causes(binding.scope.sections[binding.section][binding.key], path)]
+                for cause in binding.scope.causes(binding.raw, binding.path)]
 
     def axis_uses(self, value, path=None):
         """Axes a value reads, in the order they are first used."""
@@ -929,13 +954,11 @@ class Scope(expr.Environment):
                     first_use(found, info.binding.name)
                 elif isinstance(info.binding, EntryBinding):
                     binding = info.binding
-                    binding.scope.collect_axes(binding.scope.sections[binding.section][binding.key],
-                                               pointer(pointer('', binding.section), binding.key), found)
+                    binding.scope.collect_axes(binding.raw, binding.path, found)
         elif isinstance(value, dict) and '$document' in value:
-            binding = self.reference(value)
+            binding = self.reference(value, path)
             if binding is not None:
-                binding.scope.collect_axes(binding.scope.sections[binding.section][binding.key],
-                                           pointer(pointer('', binding.section), binding.key), found)
+                binding.scope.collect_axes(binding.raw, binding.path, found)
         elif isinstance(value, dict):
             if isinstance(value.get('$sweep'), str):
                 first_use(found, value['$sweep'])
@@ -1075,8 +1098,10 @@ def misuse(scope, value, path, kind, location, label):
                                    f'adds scheduled visits, which this value does not accept ({chain})',
                                    location, 'input', observed=observed))
     code = 'DYNAMIC_CONSTRUCTOR' if kind == CONSTRUCTOR else 'EXPR_PHASE'
-    raise SchemaxisError(Fault(code, f'`{cause.chain[0]}` cannot be used in {label}: {cause.reason()} ({chain})',
-                               location, 'input', observed={**observed, 'accepted': ['constant']}))
+    message = f'`{cause.chain[0]}` cannot be used in {label}: {cause.reason()} ({chain})'
+    if kind == STATIC and re.fullmatch(r'/sweeps/[0-9]+/series/(start|end)', path or ''):
+        message += '. For data-dependent endpoints, choose Variables & expressions → Create sweep… in Studio.'
+    raise SchemaxisError(Fault(code, message, location, 'input', observed={**observed, 'accepted': ['constant']}))
 
 
 def pointer(path, key):

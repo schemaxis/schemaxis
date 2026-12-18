@@ -160,7 +160,8 @@ class LiveSession:
         macro.write_text('import sys\nsys.path.insert(0, '+repr(str(self.directory/'runtime.zip'))+')\n'
                          'from schemaxis.adaptors.freecad.live_native import start\n'
                          'start('+repr(str(self.directory))+')\n')
-        environment = os.environ.copy()
+        from schemaxis.configuration import native_environment
+        environment = native_environment('freecad')
         # Native AppImage supplies its Python and Qt. Do not inject host runtimes.
         for key in ('PYTHONHOME', 'PYTHONPATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'LD_PRELOAD'):
             environment.pop(key, None)

@@ -10,6 +10,7 @@ import {identity} from '../shell/providers.mjs';
 import {downloadText, chooseTextFile, confirmDiscard} from './source-files.mjs';
 import {createLibrary} from './workbench/library.mjs';
 import {commonProperties, nodeKinds} from './workbench/guidance.mjs';
+import {namespaceRequest} from '../editor/insert-fields.mjs';
 
 export const schemaEditorWindow = {
   type: 'schema-editor',
@@ -17,6 +18,7 @@ export const schemaEditorWindow = {
   icon: 'braces',
   roles: ['admin', 'dev'],
   create(ctx, params, host) {
+    const writable = () => ctx.role() !== 'user';
     let record = null;
     let savedSource = '{\n  "version": "schemaxis.freecad/1",\n  "nodes": []\n}\n';
     let disposed = false;
@@ -54,11 +56,15 @@ export const schemaEditorWindow = {
       return {...resolveSchemaContext(registry, value, editor.getCursor().pointer, null), root: value};
     }
     editor.setOption('commonProperties', (pointer, value) => commonProperties(libraryMetadata, value, pointer));
-    const library = createLibrary({ctx, editor, getDocument: () => libraryScope().value,
-    scope: () => {
-      const {base, value, root, schema} = libraryScope();
-      return {base, value, root, label: base ? 'operation input' : 'input', context: [base, schema, value?.version]};
-    },
+    const library = createLibrary({ctx, editor: {...editor, preview: (request) => {
+      const {base, root} = libraryScope();
+      const scoped = namespaceRequest(request, root);
+      // The library starts fill mode with this request's field definitions after committing.
+      request.fields = scoped.fields;
+      const inserts = scoped.inserts?.map((insert) => ({...insert,
+        at: insert.at === '@cursor' ? insert.at : base + insert.at}));
+      return editor.preview({...scoped, inserts});
+    }}, getDocument: () => libraryScope().value, writable,
     getSelectedNode: () => {
       const {value, base} = libraryScope();
       const index = editor.getCursor().pointer.slice(base.length).match(/^\/nodes\/(\d+)/)?.[1];
@@ -78,7 +84,7 @@ export const schemaEditorWindow = {
         libraryMetadata = metadata;
         editor.setOption('fillNodeKinds', nodeKinds(metadata, scope.value));
         library.update(metadata);
-        library.registerCommands(libraryActive ? ctx.commands : null);
+        library.registerCommands(writable() && libraryActive ? ctx.commands : null);
       } catch {
         libraryProvider = null;
       }
@@ -178,7 +184,7 @@ export const schemaEditorWindow = {
     }
 
     async function save() {
-      if (saving || loading || opening || disposed) return false;
+      if (!writable() || saving || loading || opening || disposed) return false;
       saving = true;
       editor.flushDiagnostics();
       const source = editor.getValue();
@@ -199,7 +205,7 @@ export const schemaEditorWindow = {
           const result = await ctx.api.post('/api/authoring', {action: 'source', document: record.id,
             revision: record.revision, source, format: editor.getOption("format") || "json"});
           record = {...record, revision: result.revision, sourceFormat: editor.getOption("format") || "json", diagnostics: result.diagnostics};
-          if (title !== record.name) {
+          if (writable() && title !== record.name) {
             record = await ctx.api.post('/api/documents', {action: 'rename', id: record.id,
               revision: record.revision, name: title});
           }
@@ -242,12 +248,12 @@ export const schemaEditorWindow = {
     }
 
     async function openFile() {
-      if (saving || loading || opening) return;
+      if (!writable() || saving || loading || opening) return;
       opening = true;
       try {
         if (dirty() && !(await confirmDiscard())) return;
         const file = await chooseTextFile('.json,.yaml,.yml,application/json,application/yaml,text/yaml');
-        if (!file || disposed) return;
+        if (!file || disposed || !writable()) return;
         record = null;
         params.document = null;
         ctx.windows.persist();
@@ -262,8 +268,9 @@ export const schemaEditorWindow = {
     }
 
     async function history(action) {
-      if (!record || saving || loading || opening) return;
+      if (!writable() || !record || saving || loading || opening) return;
       if (dirty() && !(await confirmDiscard())) return;
+      if (!writable()) return;
       const before = editor.getValue();
       const beforeName = name.value;
       try {
@@ -346,26 +353,37 @@ export const schemaEditorWindow = {
         save();
       }
     });
+    const syncReadOnly = () => {
+      const readOnly = !writable();
+      editor.setReadOnly(readOnly);
+      name.readOnly = readOnly;
+      sourceFormat.hidden = readOnly;
+      element.classList.toggle('schema-readonly', readOnly);
+      comprehension.setAvailability({canEdit: false, canChange: !readOnly});
+      library.registerCommands(writable() && libraryActive ? ctx.commands : null);
+    };
+    const offReadOnly = ctx.store.watch(state => state.settings, syncReadOnly);
+    syncReadOnly();
     applySchemas();
     refreshLibrary();
     if (params.document) load();
     const variables = bindVariables(ctx, editor);
     return {
-      element, editor, variableContext: variables.context,
+      element, editor, isReadOnly: () => !writable(), variableContext: variables.context,
       isDirty: dirty,
       onShow: () => {
         libraryActive = true;
-        library.registerCommands(ctx.commands);
+        if (writable()) library.registerCommands(ctx.commands);
         editor.focus();
       },
       onHide: () => {
         libraryActive = false;
-        library.cancelReview();
         library.registerCommands(null);
-        reportDiagnostics(ctx, editor, {document: params.document});
+        if (record || dirty()) reportDiagnostics(ctx, editor, {document: params.document});
       },
       canClose: () => !dirty() || confirmDiscard(),
       dispose: () => {
+        offReadOnly();
         disposed = true;
         document.removeEventListener('selectionchange', onSelection);
         comprehension.dispose();

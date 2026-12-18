@@ -30,7 +30,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.dispatch import execution_deadline, remaining_timeout
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.epubcheck/1'
 OPERATIONS = ('validate',)
@@ -581,14 +583,14 @@ def runtime(executable=None):
     return {'epubcheck': value}
 
 
-def launcher(stage, names, command, limit):
+def launcher(stage, names, command, limit, *, library_aware=False):
     """Fixed trusted launcher: resource, CPU and file caps, bounded input binding, then exec (127 if exec fails) in a minimal environment.
 
     The file-size cap is the reader budget plus one byte: the JVM ignores SIGXFSZ, so an output that hits the cap is a short write, and only a file
     larger than the budget proves an overflow (``overflowed``) before any JSON or diagnostic is read.
 
-    The environment is exactly ``NATIVE_ENVIRONMENT``: the caller's JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and _JAVA_OPTIONS are never inherited,
-    and the checker's offline property is fixed for the identity, check and fresh-check stages alike.
+    ``NATIVE_ENVIRONMENT`` fixes the checker's offline property for the identity, check and fresh-check stages.
+    An explicitly configured library search path is the only optional addition.
     """
     return ('import hashlib,json,os,stat,resource\nfrom pathlib import Path\n'
             'resource.setrlimit(resource.RLIMIT_FSIZE,(%d,%d))\n' % (limit + 1, limit + 1)
@@ -604,7 +606,8 @@ def launcher(stage, names, command, limit):
             + '        data=stream.read(%d)\n' % (MAX_EPUB_BYTES + 1)
             + '    bindings[name]=hashlib.sha256(data).hexdigest()\n'
             + 'Path(%r).write_text(json.dumps(bindings,sort_keys=True))\n' % (stage + '-inputs.json')
-            + 'try:\n    os.execve(command[0],command,%r)\nexcept OSError:\n    os._exit(127)\n' % NATIVE_ENVIRONMENT)
+            + 'try:\n    os.execve(command[0],command,' + isolated_environment_source(repr(NATIVE_ENVIRONMENT), library_aware=library_aware)
+            + ')\nexcept OSError:\n    os._exit(127)\n')
 
 
 def stage_commands(exe):
@@ -651,9 +654,9 @@ def launch(directory, stage, command, names, limit, accept=(0,)):
     """One native stage through the shared cancellable runner. Returns the exit code, which must be in ``accept``."""
     directory = Path(directory)
     path = directory / (stage + '-launcher.py')
-    path.write_text(launcher(stage, names, command, limit))
+    write_isolated_launcher(path, launcher, stage, names, command, limit)
     try:
-        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'})
+        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'}, isolated=True)
         return 0
     except SchemaxisError as error:
         if error.fault.code != 'RUNNER_FAILED':
@@ -920,7 +923,7 @@ def verify_semantic(directory, paths, require_result=True):
                         or native[0] != interpreter or Path(native[1]).name != stage + '-launcher.py'
                         or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0):
                     fail('VERIFICATION_FAILED', 'native command or completion record differs', stage)
-                if bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode() != launcher(stage, names, command, limit):
+                if not matches_isolated_launcher(bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode(), launcher, stage, names, command, limit):
                     fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
                 if not same_json(read_json(directory, stage + '-inputs.json'), {name: digest(directory, name, held=held) for name in names}):
                     fail('VERIFICATION_FAILED', 'native input binding differs', stage)

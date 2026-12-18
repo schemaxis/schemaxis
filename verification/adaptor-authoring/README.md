@@ -3,10 +3,10 @@
 Copyright (C) 2026 David L. F. Gaden.
 
 This directory holds the reproducible coverage inventory for the universal
-authoring rollout described in [TODO.md](../../TODO.md) entry 3. It tracks
-suggested Names for new instances, multi-mode and subset selection across all
-built-in adaptor routes. It also records earlier evidence on changing saved
-Names. The general reference-aware renaming rollout is deferred.
+authoring rollout described in [TODO.md](../../TODO.md) entry 3: meaningful
+instance naming, editable existing Names with reference-aware renaming,
+multi-mode and subset selection, assessed for every authorable unit of every
+adaptor route.
 
 | File | Origin |
 | --- | --- |
@@ -18,13 +18,6 @@ Names. The general reference-aware renaming rollout is deferred.
 | [03-resident-live-data-identity.md](03-resident-live-data-identity.md) | Resident Live Data identity views: host and bounded native evidence, unqualified domains. |
 | [05-resident-plan-transitions.md](05-resident-plan-transitions.md) | Accepted bounded ordinary resident transitions, failure ownership and serial Data/Graph evidence; host bridge remains required. |
 | [06-preserving-data-host.md](06-preserving-data-host.md) | Accepted bounded public Live Data preserving host/wire support, exact old-window measurements and bounded native evidence. |
-| [root-replacement-disclosure.md](root-replacement-disclosure.md) | Shared review of library requests that replace the whole input; reconciled routes and bounded host/browser checks. |
-| [rollout-qualification.md](rollout-qualification.md) | Representative Workbench and native checks, with the inherited host failures and strict admission review. |
-
-Read Name and multi-mode totals on the owning item rows. The field surfaces
-retain schema addresses for controls, references and values. Subset choices
-are counted on those field surfaces. The seven route gaps document the shared
-Designer surfaces and the template contracts that have no literal Add schema.
 
 ```sh
 PYTHONPATH=src python3 tools/inventory_adaptor_authoring.py            # regenerate
@@ -148,6 +141,3 @@ Structural surface kinds and nested units say that a unit exists, not that it
 needs a Name, multi-mode or a subset control. Template and values contracts have
 no literal schema; their rows come from validator call sites and can only be as
 complete as those validators. None of these rows is native qualification.
-
-- [Shotcut owner-local identity preview](shotcut-local-identity.md) covers the
-  asset target and each ordered clip consumer within its timeline.

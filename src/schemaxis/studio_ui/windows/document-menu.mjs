@@ -5,8 +5,9 @@ import {openDialog, openMenu, confirmDialog} from '../shell/dialog.mjs';
 
 export function documentMenu(ctx, documentId, anchor) {
   const record = ctx.store.get().server?.documents.find((item) => item.id === documentId);
-  if (!record) return;
+  if (!record || ctx.role() === 'user') return;
   const change = async (action, extra = {}) => {
+    if (ctx.role() === 'user') return;
     const result = await ctx.call(() => ctx.api.post('/api/documents', {
       action, id: documentId, revision: record.revision, ...extra,
     }), {title: 'Could not update document', source: {document: documentId}});
@@ -14,6 +15,7 @@ export function documentMenu(ctx, documentId, anchor) {
     return result;
   };
   openMenu(anchor, [
+    {label: 'Open read-only', icon: 'file', run: () => ctx.openDocument(documentId, {readOnly: true})},
     {label: 'Open in Schema Editor', icon: 'braces', run: () =>
       ctx.windows.open('schema-editor', {document: documentId})},
     {label: 'Rename document…', icon: 'file', run: async () => {

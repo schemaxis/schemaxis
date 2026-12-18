@@ -27,12 +27,16 @@ function header(model, actions) {
   const exportButton = h('button', {class: 'button primary', onClick: actions.exportTemplate}, icon('folder'),
     'Export template');
   const busy = h('span', {class: 'dz-busy', 'aria-live': 'polite'});
+  const readOnly = h('span', {class: 'badge'}, 'Read-only');
+  const authoring = h('div', {class: 'actions'}, undo, redo, h('span', {class: 'dz-header-sep'}), expose, compile, exportButton);
   const element = h('div', {class: 'window-header dz-header'},
     h('div', {class: 'dz-header-mark'}, icon('flow')),
     h('div', {class: 'titles'}, title, subtitle),
     status,
-    h('div', {class: 'actions'}, busy, undo, redo, h('span', {class: 'dz-header-sep'}), expose, compile, exportButton));
+    busy, readOnly, authoring);
   const render = (state) => {
+    readOnly.hidden = !state.readOnly;
+    authoring.hidden = state.readOnly;
     title.textContent = state.name || 'Workflow design';
     const projection = state.projection;
     subtitle.textContent = projection
@@ -60,8 +64,9 @@ function header(model, actions) {
   return element;
 }
 
-function designer(ctx, documentId, host) {
-  const model = createModel(ctx, documentId);
+function designer(ctx, params, host) {
+  const documentId = params.document;
+  const model = createModel(ctx, documentId, params);
   let canvas = null;
   const actions = createActions(ctx, model, {getCanvas: () => canvas});
   canvas = createCanvas(ctx, model, {
@@ -80,9 +85,16 @@ function designer(ctx, documentId, host) {
       h('div', {class: 'dz-centre'}, canvas.element, bottom.element),
       inspector.element));
 
+  const offReadOnly = model.store.watch(state => state.readOnly, syncReadOnly);
+  function syncReadOnly() {
+    const readOnly = model.store.get().readOnly;
+    element.classList.toggle('dz-readonly', readOnly);
+    palette.element.hidden = readOnly;
+  }
+  syncReadOnly();
   element.addEventListener('keydown', (event) => {
     const modifier = event.ctrlKey || event.metaKey;
-    if (!modifier || event.target.closest('input, textarea, select')) {
+    if (!model.writable() || !modifier || event.target.closest('input, textarea, select')) {
       return;
     }
     const key = event.key.toLowerCase();
@@ -99,24 +111,26 @@ function designer(ctx, documentId, host) {
   const offChanged = ctx.bus.on('document-changed', (record) => model.external(record));
   const offReveal = ctx.bus.on('reveal-location', (detail) => {
     if (detail.document !== documentId) return;
-    ctx.openDocument(documentId);
+    ctx.openDocument(documentId, {readOnly: model.readOnly});
     bottom.reveal(detail.pointer || detail.location || '');
   });
   model.load();
   // Exposed for diagnostics and browser tests (window.studio is ctx).
   ctx.designers = ctx.designers || new Map();
-  ctx.designers.set(documentId, {model, canvas, actions});
+  const diagnosticKey = model.readOnly ? documentId + ':read-only' : documentId;
+  ctx.designers.set(diagnosticKey, {model, canvas, actions});
   return {
     element,
+    isReadOnly: () => !model.writable(),
     variableContext: async () => {
       if (bottom.isDirty()) throw Error('Apply or discard the edits in the design tables or Source tab before editing shared variables.');
       const record = await model.record();
       if (!record?.document) throw Error('Wait for the design to load.');
       return {root: record.document, label: `${record.name} · shared workflow values and Case Runner parameters`,
-        applyLabel: 'Save changes to workflow', commit: async root => {
+        applyLabel: 'Save changes to workflow', ...(model.writable() ? {commit: async root => {
           if (bottom.isDirty()) throw Error('The design has unapplied edits. Apply them first.');
           await model.saveDocument(root, record.revision);
-        }};
+        }} : {})};
     },
     isDirty: () => bottom.isDirty() || canvas.isDirty() || model.store.get().busy
       || Object.keys(model.store.get().local).length > 0,
@@ -125,13 +139,15 @@ function designer(ctx, documentId, host) {
       {confirm: 'Discard edits', danger: true})),
     onShow: () => canvas.element.focus({preventScroll: true}),
     dispose: () => {
+      offReadOnly();
+      model.dispose();
       offChanged();
       offReveal();
       canvas.dispose();
       palette.dispose();
       inspector.dispose();
       bottom.dispose();
-      ctx.designers.delete(documentId);
+      ctx.designers.delete(diagnosticKey);
     },
   };
 }
@@ -152,6 +168,6 @@ export const designerWindow = {
       });
       return {element: h('div', {class: 'window-body'}, chooser.element), dispose: chooser.dispose};
     }
-    return designer(ctx, params.document, host);
+    return designer(ctx, params, host);
   },
 };

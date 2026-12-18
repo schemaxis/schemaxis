@@ -50,6 +50,16 @@ async function decodeOne(item) {
     sprite: false};
 }
 
+/** Describe an integer source rectangle without decoding or copying pixels. */
+export function imageRegion(image, region) {
+  const {x, y, width, height} = region ?? {x: 0, y: 0, width: image.fileWidth, height: image.fileHeight};
+  if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1
+      || x + width > image.fileWidth || y + height > image.fileHeight) {
+    throw Error('Crop needs integer coordinates and must lie inside the source image.');
+  }
+  return {...image, width, height, offsetX: x, offsetY: y, region: Boolean(region)};
+}
+
 /** Decode a descriptor into display frames (see image.mjs for accepted shapes). */
 export async function decodeImages(descriptor) {
   if (Array.isArray(descriptor.frames)) {
@@ -59,6 +69,10 @@ export async function decodeImages(descriptor) {
     return Promise.all(descriptor.frames.map(decodeOne));
   }
   const image = await decodeOne(descriptor);
+  if (descriptor.region) {
+    try { return [imageRegion(image, descriptor.region)]; }
+    catch (error) { image.source.close?.(); throw error; }
+  }
   const sprite = descriptor.sprite;
   if (!sprite) {
     return [image];
@@ -100,7 +114,7 @@ function checkerPattern(context, light, dark) {
 }
 
 /** Draw the visible part of a frame with a transparency checkerboard and optional pixel grid. */
-export function drawImageView(canvas, image, transform, {grid, highlight}) {
+export function drawImageView(canvas, image, transform, {grid, highlight, selected}) {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const cssWidth = canvas.clientWidth;
   const cssHeight = canvas.clientHeight;
@@ -145,6 +159,30 @@ export function drawImageView(canvas, image, transform, {grid, highlight}) {
   context.lineWidth = 1 / dpr;
   context.strokeRect(transform.x - 0.5 / dpr, transform.y - 0.5 / dpr, image.width * scale + 1 / dpr,
     image.height * scale + 1 / dpr);
+  if (selected) drawPixelMarker(context, transform, selected, tokens.accent);
+}
+
+function drawPixelMarker(context, transform, pixel, colour) {
+  const {scale, x, y} = transform;
+  const centreX = x + (pixel[0] + 0.5) * scale;
+  const centreY = y + (pixel[1] + 0.5) * scale;
+  const radius = Math.max(6, scale / 2);
+  context.beginPath();
+  context.rect(centreX - radius, centreY - radius, radius * 2, radius * 2);
+  context.moveTo(centreX - radius - 4, centreY);
+  context.lineTo(centreX - radius + 2, centreY);
+  context.moveTo(centreX + radius - 2, centreY);
+  context.lineTo(centreX + radius + 4, centreY);
+  context.moveTo(centreX, centreY - radius - 4);
+  context.lineTo(centreX, centreY - radius + 2);
+  context.moveTo(centreX, centreY + radius - 2);
+  context.lineTo(centreX, centreY + radius + 4);
+  context.strokeStyle = '#1a1a1a';
+  context.lineWidth = 4;
+  context.stroke();
+  context.strokeStyle = colour;
+  context.lineWidth = 2;
+  context.stroke();
 }
 
 function drawGrid(context, transform, region, dpr, colour) {

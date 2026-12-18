@@ -1,4 +1,4 @@
-# Copyright (C) 2026 David L F Gaden
+# Copyright (C) 2026 David L. F. Gaden.
 """YAML profile parity and durable authoring; optional-extra checks skip without it."""
 import importlib.util
 import json
@@ -101,6 +101,17 @@ class YamlTests(unittest.TestCase):
         self.assertEqual(load_document(revised, 'yaml'), value)
         self.assertIn('second # second note', revised)
         self.assertIn('first # first note', revised)
+
+    def test_reconcile_replaces_type_changing_scalars_and_keeps_comments(self):
+        from schemaxis.core.yaml_documents import reconcile
+        source = '# heading\nfactor: 1.0 # factor note\nflag: 1\nzero: 0.0\nscientific: 1e3 # kept\nname: "quoted"\n'
+        value = {'factor': 1, 'flag': True, 'zero': -0.0, 'scientific': 1000.0, 'name': 'quoted'}
+        revised = reconcile(source, value)
+        parsed = load_document(revised, 'yaml')
+        self.assertEqual(json.dumps(value, sort_keys=True), json.dumps(parsed, sort_keys=True))
+        self.assertEqual([int, bool, float], [type(parsed[k]) for k in ('factor', 'flag', 'zero')])
+        for kept in ('# heading', '# factor note', 'scientific: 1e3 # kept', 'name: "quoted"'):
+            self.assertIn(kept, revised)
 
 
 if __name__ == '__main__': unittest.main()

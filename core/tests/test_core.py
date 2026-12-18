@@ -608,6 +608,15 @@ class Workers(Folder):
         return sorted(tuple(map(int, path.read_text().split()))
                       for path in pathlib.Path(self.path(run_folder, 'jobs')).glob('*/process.txt'))
 
+    def test_worker_environment_belongs_to_its_session(self):
+        template = workflow(kept('a', 'test', reportThreads=True))
+        with mock.patch.dict(os.environ, OMP_NUM_THREADS='7'):
+            with Session(worker_environment={'OMP_NUM_THREADS': '2'}) as first, Session() as second:
+                for index, (session, expected) in enumerate(((first, '2'), (second, '7'), (first, '2'))):
+                    result = session.run(template, folder=self.path(str(index)))
+                    self.assertEqual(self.output(result, 0, 'a').strip(), expected)
+                    self.assertEqual(os.environ['OMP_NUM_THREADS'], '7')
+
     def test_shared_data_respects_the_stage_run_data_key_and_copy_policy(self):
         for copy in (False, True):
             stages = [kept(name, {'$expr': 'text(n)'}, camera={'$expr': 'angle'}, share=True, label=name)
@@ -743,6 +752,14 @@ class ReferenceWorkflow1(Folder):
             self.assertEqual(main(['check', *arguments]), 0)
             self.assertEqual(main(['run', *arguments, '--folder', self.path('run')]), 0)
         self.assertTrue(os.path.exists(self.path('run', 'outputs', 'dump', 'box__height_5__width_2.hex')))
+
+    def test_command_line_version(self):
+        with mock.patch('importlib.metadata.version', return_value='9.8.7'), \
+                mock.patch('sys.stdout') as output, self.assertRaises(SystemExit) as ended:
+            main(['--version'])
+        self.assertEqual(ended.exception.code, 0)
+        self.assertEqual(''.join(call.args[0] for call in output.write.call_args_list),
+                         'schemaxis 9.8.7 (schemaxis-core 9.8.7, schemaxis-adaptors 9.8.7)\n')
 
 
 if __name__ == '__main__':

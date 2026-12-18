@@ -104,8 +104,9 @@ def inside(folder, path, location):
 class Session:
     """Own idle applications and lend each exclusively to one run at a time."""
 
-    def __init__(self, adaptors=None):
+    def __init__(self, adaptors=None, *, worker_environment=None):
         self.adaptors = adaptors
+        self._worker_environment = dict(worker_environment or {})  # Host overrides for this session only.
         self.workers = {}       # (program, flags, inside file) -> idle application
         self.scratch = None     # separate logs for every application process
         self._condition = threading.Condition()
@@ -642,7 +643,8 @@ class _Run:
             mark = 0
             try:
                 if fresh:
-                    worker = Worker([key[0], *key[1]], key[2], self.session._log(), interruptible=True)
+                    worker = Worker([key[0], *key[1]], key[2], self.session._log(), interruptible=True,
+                                    environment=self.session._worker_environment)
                 earlier, mark = worker.jobs, os.path.getsize(worker.log.name)
                 os.makedirs(work)
                 with self.active(worker.process, stage, deadline):

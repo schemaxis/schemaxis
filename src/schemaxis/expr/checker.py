@@ -10,9 +10,11 @@ from .functions import (BUILTINS, CASTS, CONDITIONAL, FACE_ARGUMENT, RESERVED_FU
 from .values import BOOLEAN, BOX, JSON, MISSING, NAMESPACE, SCALAR, STRING, UNKNOWN, VECTOR, classify
 
 CONSTANTS = {'pi': math.pi, 'true': True, 'false': False}
-VECTOR_PROPERTIES = {'x': SCALAR, 'y': SCALAR, 'z': SCALAR, 'length': SCALAR}
+VECTOR_COMPONENTS = {'x': 0, 'y': 1, 'z': 2, 'X': 0, 'Y': 1, 'Z': 2}
+VECTOR_PROPERTIES = dict.fromkeys((*VECTOR_COMPONENTS, 'length', 'magnitude'), SCALAR)
 BOX_PROPERTIES = {'valid': BOOLEAN, 'min': VECTOR, 'max': VECTOR, 'mid': VECTOR, 'size': VECTOR,
-                  'span': SCALAR, 'deltaX': SCALAR, 'deltaY': SCALAR, 'deltaZ': SCALAR}
+                  'span': SCALAR, 'volume': SCALAR, 'deltaX': SCALAR, 'deltaY': SCALAR, 'deltaZ': SCALAR}
+ADDITIVE_OPERATORS = ('+', '-')
 COMPARABLE = (SCALAR, BOOLEAN, STRING, VECTOR, BOX)
 PLANNED = 'this form is planned and not yet available'
 
@@ -73,8 +75,14 @@ class Checker:
         if info.type in kinds:
             return
         if info.type == UNKNOWN:
-            raise self.fault('EXPR_TYPE_UNKNOWN', f'`{self.source(node)}` needs a cast: its type is not known '
-                             'until it is evaluated', node, source=self.source(node), expected=list(kinds))
+            source = self.source(node)
+            casts = [f'`{kind}({source})`' for kind in kinds if kind in CASTS]
+            message = f'The type of `{source}` is only known when it is evaluated.'
+            if casts:
+                message += ' Use ' + ' or '.join(casts) + ' to declare its type.'
+            else:
+                message += ' This expression requires ' + ' or '.join(kinds) + '.'
+            raise self.fault('EXPR_TYPE_UNKNOWN', message, node, source=source, expected=list(kinds))
         raise self.fault('EXPR_TYPE', f'`{self.source(node)}` is {info.type}; expected {" or ".join(kinds)}',
                          node, expected=list(kinds), actual=info.type)
 
@@ -257,7 +265,8 @@ class Checker:
             self.require(right, node.right, SCALAR)
             return self.combine(SCALAR if operator == '%' else BOOLEAN, left, right)
         self.require(left, node.left, SCALAR, VECTOR)
-        self.require(right, node.right, SCALAR, VECTOR)
+        right_types = (left.type,) if operator in ADDITIVE_OPERATORS else (SCALAR, VECTOR)
+        self.require(right, node.right, *right_types)
         return self.combine(VECTOR if VECTOR in (left.type, right.type) else SCALAR, left, right)
 
     def conditional(self, node):

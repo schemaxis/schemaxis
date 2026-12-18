@@ -61,13 +61,35 @@ The [command study](core/reference/r1), [CAD and meshing study](adaptors/referen
 
 The Linux preview targets FreeCAD 1.1.4, Gmsh 4.15.2 and ParaView 5.13.3. ParaView 5.13.2 is also accepted for serial jobs. Run `schemaxis check template.json parameters.json --report` for program paths, versions, licence status and resource estimates. Sites running licensed software must verify any unknown entitlements. The [execution guide](docs/execution.md) covers optional YAML, readiness probes, sweep warnings, execution limits, parallel ParaView and CAD formats. See the [design](core/DESIGN.md) for the execution model.
 
-## Preview scope
+## Studio
 
-This source preview installs the new engine and its clients. It uses
-`schemaxis.workflow/2` with separate parameters. The older runtime in
-`src/schemaxis` remains in the repository for reference. Its wider adaptor
-catalogue and earlier workflow files do not automatically carry over.
+Run `schemaxis-studio` on Linux for the full desktop, including Adaptor
+Workbench, Workflow Designer, Case Runner and the original help. Use
+`schemaxis-studio --workspace ./study` for a separate workspace. The default
+workspace is `$XDG_STATE_HOME/schemaxis/studio`, normally under
+`~/.local/state`. Full Studio needs POSIX file locking.
+
+For a first study, configure the ParaView installation in Studio, create a
+ParaView instance from **Slice sweep**, enter 3 positions and run it.
+For serial ParaView batches the core schedules a complete publication job.
+The ParaView adaptor resolves expressions and handles each visit in that job.
+Compatible jobs can reuse a process. Reopen the resulting checkpoint in the
+Workbench to inspect its files. The job record is in `scheduler/run.json`
+under the attempt directory.
+
+MPI runs, custom application library paths and state bundles use the
+isolated native launcher. Use `--isolated` to select that launcher for all
+ParaView batches. Other desktop adaptors and live sessions keep their
+existing execution paths.
+
+The command line and `schemaxis-studio --preview` use
+`schemaxis.workflow/2` and separate parameters. Opening a JSON file with
+that version or `schemaxis.parameters/1` from the Studio command line
+automatically selects the preview unless you pass full desktop options.
+The full Designer still exports its original workflow format for Case Runner.
+Opening an existing study does not convert its format.
 Keep an existing installation separate when trying the preview.
+
 See the [Viewer guide](docs/artifact-viewer.md) for file formats and limits
 and the [open work](TODO.md) for remaining qualification.
 

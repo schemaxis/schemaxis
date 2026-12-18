@@ -29,12 +29,12 @@ async function click(session, at) {
   await session.send('Input.dispatchMouseEvent', {type: 'mouseReleased', button: 'left', clickCount: 1, ...at});
 }
 
-async function drag(session, from, to) {
+async function drag(session, from, to, modifiers = 0) {
   await session.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...from});
-  await session.send('Input.dispatchMouseEvent', {type: 'mousePressed', button: 'left', buttons: 1,
+  await session.send('Input.dispatchMouseEvent', {type: 'mousePressed', button: 'left', buttons: 1, modifiers,
     clickCount: 1, ...from});
   for (let i = 1; i <= 8; i++) {
-    await session.send('Input.dispatchMouseEvent', {type: 'mouseMoved', button: 'left', buttons: 1,
+    await session.send('Input.dispatchMouseEvent', {type: 'mouseMoved', button: 'left', buttons: 1, modifiers,
       x: from.x + (to.x - from.x) * i / 8, y: from.y + (to.y - from.y) * i / 8});
   }
   await session.send('Input.dispatchMouseEvent', {type: 'mouseReleased', button: 'left', clickCount: 1, ...to});
@@ -225,3 +225,90 @@ for (const theme of ['light', 'dark']) {
       }
     });
 }
+
+test('surface pivot, roll, fitting and Spatial box controls preserve native picks', {skip: !findChromium(),
+  timeout: 60000}, async () => {
+  const s = await launch({root, path: '/tests/fixtures/viewers/demo.html?only=3d', width: 1100, height: 730});
+  const actions = '[aria-label="3D view actions"]', opacity = '[aria-label="Selected Spatial box opacity"]';
+  const canvas = '#slot-3d canvas';
+  try {
+    await s.wait('demo.ready', 'geometry loaded');
+    assert.deepEqual(await s.evaluate('demo.errors'), []);
+    await s.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
+    await s.evaluate(`${view3d}.setView('+z')`);
+    const top = await s.evaluate(`${view3d}.projectToClient([-45, 0, 40])`);
+    await click(s, top);
+    assert.equal(await s.evaluate('demo.picks.at(-1).subelement'), 'Face6');
+    await s.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: top.x, y: top.y});
+    await s.evaluate('new Promise(requestAnimationFrame)');
+    await s.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
+    assert.match(await s.evaluate("document.querySelector('#slot-3d .vw-status-main').textContent"), /Face6/);
+    const dataScale = await s.evaluate(`${view3d}.getCamera().scale`);
+    await field(s, actions, 'fitSelected');
+    assert.ok(await s.evaluate(`${view3d}.getCamera().scale`) < dataScale);
+    await click(s, await point(s, '[aria-label="Fit data (F)"]'));
+    assert.equal(await s.evaluate(`${view3d}.getCamera().scale`), dataScale);
+
+    await field(s, actions, 'pivot');
+    const miss = await s.evaluate(`(() => {const r = document.querySelector('${canvas}').getBoundingClientRect();
+      return {x:r.left+5, y:r.bottom-5};})()`);
+    await click(s, miss);
+    assert.match(await s.evaluate("document.querySelector('#slot-3d .vw-status-main').textContent"), /No visible surface/);
+    await s.key('Escape');
+    assert.match(await s.evaluate("document.querySelector('#slot-3d .vw-status-main').textContent"), /cancelled/);
+    await field(s, actions, 'pivot');
+    await click(s, top);
+    const pivot = await s.evaluate(`${view3d}.getCamera().target`);
+    assert.ok(Math.hypot(...pivot) > 0.1);
+    const centre = await point(s, canvas);
+    await s.key('ArrowRight');
+    const at = await s.evaluate(`${view3d}.projectToClient([-45, 0, 40])`);
+    assert.ok(Math.hypot(at.x - centre.x, at.y - centre.y) < 1.5);
+    await s.key('.', 0, 'Period');
+    const initial = await s.evaluate(`${view3d}.getCamera()`);
+    assert.ok(Math.abs(initial.roll - Math.PI / 12) < 1e-6);
+    await drag(s, {x: centre.x + 70, y: centre.y}, {x: centre.x, y: centre.y + 70}, 1);
+    const rolled = await s.evaluate(`${view3d}.getCamera()`);
+    assert.ok(Math.abs(rolled.roll - initial.roll - Math.PI / 2) < 0.04);
+    assert.equal(rolled.yaw, initial.yaw);
+    assert.equal(rolled.pitch, initial.pitch);
+    assert.deepEqual(rolled.target, pivot);
+    await field(s, actions, 'resetPivot');
+    assert.deepEqual(await s.evaluate(`${view3d}.getCamera().target`), [0, 0, 0]);
+    assert.equal(await s.evaluate('demo.picks.length'), 1);
+
+    const boxes = [{id:'outline', kind:'box', min:[-55,0,40], max:[-35,15,40]},
+      {id:'other', kind:'box', min:[5,5,50], max:[8,8,53]}];
+    await s.evaluate(`window.boxSelections = [];
+      ${view3d}.on('spatial-selection', box => boxSelections.push(box));
+      ${view3d}.setView('+z'); ${view3d}.setOverlays(${JSON.stringify(boxes)})`);
+    await field(s, actions, 'box');
+    const boxEdge = await s.evaluate(`${view3d}.projectToClient([-45, 0, 40])`);
+    await click(s, boxEdge);
+    assert.match(await s.evaluate("document.querySelector('#slot-3d .vw-status-main').textContent"), /Spatial box: outline/);
+    assert.equal(await s.evaluate('demo.picks.length'), 1);
+    assert.deepEqual(await s.evaluate('boxSelections'), [{kind:'box', id:'outline'}]);
+    await field(s, opacity, '30');
+    await field(s, actions, 'box:other');
+    assert.equal(await s.evaluate(`document.querySelector('${opacity}').value`), '100');
+    await s.evaluate(`${view3d}.setOverlays(${JSON.stringify(boxes)})`);
+    await field(s, actions, 'box:outline');
+    assert.equal(await s.evaluate(`document.querySelector('${opacity}').value`), '30');
+    await click(s, boxEdge);
+    assert.equal(await s.evaluate('demo.picks.at(-1).subelement'), 'Face6');
+    assert.equal(await s.evaluate('demo.picks.length'), 2);
+    assert.deepEqual(await s.evaluate('boxSelections'), [
+      {kind:'box', id:'outline'}, {kind:'box', id:'other'}, {kind:'box', id:'outline'},
+    ]);
+    await s.evaluate(`${view3d}.clear(); ${view3d}.setOverlays(${JSON.stringify(boxes.slice(0,1))}, {fit:true})`);
+    await field(s, actions, 'box:outline');
+    assert.ok(await s.evaluate(`${view3d}.coveredPixels()`) > 20);
+    await field(s, opacity, '0');
+    assert.equal(await s.evaluate(`${view3d}.coveredPixels()`), 0);
+    await field(s, opacity, '50');
+    assert.ok(await s.evaluate(`${view3d}.coveredPixels()`) > 20);
+    assert.deepEqual(s.exceptions, []);
+  } finally {
+    await s.close();
+  }
+});

@@ -47,7 +47,9 @@ from schemaxis_core.lookup import lates
 from schemaxis_core.schemas import array, node, options, record, ref, value, variants
 
 from .headers import inspect_sample
+from .versions import package_version, release_support, versions_for
 from .. import Application, filters, keys, node_list, node_operations, nodes, text
+from ..native import select as select_native
 
 
 def files(value, location, series=False):
@@ -286,9 +288,15 @@ NEED_COLOUR = ('colourMap', 'colourRange', 'legend')
 
 class ParaView(Application):
     version = 'schemaxis/1'
-    supported = ('5.13.3', '5.13.2')
-    parallel_versions = ('5.13.3',)
+    supported = versions_for('serial')
+    parallel_versions = versions_for('mpi')
     variable, programs, flags = 'SCHEMAXIS_PARAVIEW', ('pvpython',), ('--force-offscreen-rendering',)
+
+    def readiness(self, document, cache):
+        """Report the admitted serial release and retain it on the run record."""
+        site = select_native(self, self.candidates(), cache, details=True)
+        return {**site, 'ranks': 1, 'adaptorVersion': package_version(),
+                'compatibility': release_support(site['version'], 'serial')}
 
     def parallel(self, document, ranks, cache):
         """Launch one parallel server with the requested number of ranks."""

@@ -328,7 +328,16 @@ class ReviewedFixesTests(unittest.TestCase):
 
 
 class StudioRecipeTests(unittest.TestCase):
-    def test_csv_export_snippets_write_full_precision(self):
+    def test_q_contours_use_the_native_gradient_array(self):
+        from schemaxis.studio_library import load_library
+        library = load_library('paraview')
+        snippet = next(item for item in library['snippets'] if item['id'] == 'qcriterion-isosurface')
+        template = next(item for item in library['templates'] if item['id'] == 'qcriterion-orbit')
+        for nodes in (snippet['inserts'][0]['values'], template['document']['nodes']):
+            contour = next(node for node in nodes if node['filter'] == 'contour')
+            self.assertEqual(contour['options']['field'], ['POINTS', 'Q Criterion'])
+
+    def test_csv_export_snippets_and_templates_write_full_precision(self):
         studio = json.loads(files('schemaxis.adaptors.paraview').joinpath('studio.json').read_text())
         found = []
 
@@ -345,7 +354,10 @@ class StudioRecipeTests(unittest.TestCase):
 
         for snippet in studio['snippets']:
             walk(snippet.get('inserts', []), snippet['id'])
-        self.assertEqual(sorted(found), ['export-csv', 'line-profile-csv'])
+        for template in studio['templates']:
+            source = files('schemaxis.adaptors.paraview').joinpath(template['file'])
+            walk(json.loads(source.read_text()), template['id'])
+        self.assertEqual(sorted(found), ['export-csv', 'line-profile-csv', 'sample-line-table'])
 
 
 if __name__ == '__main__':

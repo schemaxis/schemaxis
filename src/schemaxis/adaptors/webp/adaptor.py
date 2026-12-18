@@ -36,7 +36,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import Fault, SchemaxisError
 from schemaxis.dispatch import execution_deadline, remaining_timeout
 from schemaxis.errors import fail, keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 
 VERSION = 'schemaxis.webp/1'
 OPERATION = 'encodeLossless'
@@ -379,7 +381,7 @@ def runtime(encoder=None, decoder=None, need_encoder=True):
     return paths
 
 
-def launcher(stage, names, command):
+def launcher(stage, names, command, *, library_aware=False):
     """Fixed trusted launcher: resource caps, bounded input binding, minimal environment, then exec."""
     return ('import hashlib,json,os,stat,resource\nfrom pathlib import Path\n'
             'resource.setrlimit(resource.RLIMIT_AS,(2147483648,2147483648))\n'
@@ -394,7 +396,8 @@ def launcher(stage, names, command):
             + '        data=stream.read(%d)\n' % (MAX_WEBP_BYTES + 5 * MAX_PIXELS + 1)
             + '    bindings[name]=hashlib.sha256(data).hexdigest()\n'
             + 'Path(%r).write_text(json.dumps(bindings,sort_keys=True))\n' % (stage + '-inputs.json')
-            + 'os.execve(command[0],command,{"LANG":"C","LC_ALL":"C"})\n')
+            + 'os.execve(command[0],command,' + isolated_environment_source('{"LANG":"C","LC_ALL":"C"}', library_aware=library_aware)
+            + ')\n')
 
 
 def encode_arguments(prepared):
@@ -413,9 +416,9 @@ def launch(directory, stage, command, names):
     """One native stage through the shared cancellable runner; every launch consults the cumulative budget."""
     directory = Path(directory)
     path = directory / (stage + '-launcher.py')
-    path.write_text(launcher(stage, names, command))
+    write_isolated_launcher(path, launcher, stage, names, command)
     try:
-        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'})
+        execute([sys.executable, str(path)], directory, stage, remaining_timeout(STAGE_TIMEOUT), {'LANG': 'C.UTF-8'}, isolated=True)
     except SchemaxisError as error:
         if error.fault.code != 'RUNNER_FAILED':
             raise
@@ -915,7 +918,7 @@ def verify_decode(directory, paths, prepared, recorded_result, require_result):
                 or native[0] != interpreter or Path(native[1]).name != stage + '-launcher.py'
                 or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0):
             fail('VERIFICATION_FAILED', 'native command or completion record differs', stage)
-        if bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode() != launcher(stage, names, command):
+        if not matches_isolated_launcher(bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode(), launcher, stage, names, command):
             fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
         if not same_json(read_json(directory, stage + '-inputs.json'), {name: digest(directory, name, MAX_WEBP_BYTES, held) for name in names}):
             fail('VERIFICATION_FAILED', 'native input binding differs', stage)
@@ -1012,7 +1015,7 @@ def verify_semantic(directory, paths, require_result=True):
                         or native[0] != interpreter or Path(native[1]).name != stage + '-launcher.py'
                         or type(submission.get('exitCode')) is not int or submission['exitCode'] != 0):
                     fail('VERIFICATION_FAILED', 'native command or completion record differs', stage)
-                if bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode() != launcher(stage, names, command):
+                if not matches_isolated_launcher(bounded(directory / (stage + '-launcher.py'), limit=MAX_LOG_BYTES).decode(), launcher, stage, names, command):
                     fail('VERIFICATION_FAILED', 'trusted native launcher differs', stage)
                 # The decode stage's only input is image.webp, bound here to the same snapshot that was decoded above.
                 if not same_json(read_json(directory, stage + '-inputs.json'), {name: digest(directory, name, 5 * MAX_PIXELS + 128, held) for name in names}):

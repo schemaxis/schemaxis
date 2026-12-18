@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
+import {delimiter} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {searchAdaptors, searchAdd} from '../lib/search.mjs';
 import {searchTopics, contextTopic} from '../windows/help/model.mjs';
@@ -26,8 +27,9 @@ with tempfile.TemporaryDirectory() as tmp:
         app.close()
         session.close()
 `;
+const pythonPath = ['src', 'core/src', 'adaptors/src'].map(part => root + part).join(delimiter);
 const run = spawnSync(process.env.STUDIO_PYTHON || 'python3', ['-c', script], {
-  cwd: root, env: {...process.env, PYTHONPATH: `${root}/src`}, encoding: 'utf8', timeout: 60000,
+  cwd: root, env: {...process.env, PYTHONPATH: pythonPath}, encoding: 'utf8', timeout: 60000,
   maxBuffer: 16 * 1024 * 1024,
 });
 assert.equal(run.status, 0, run.stderr);

@@ -2,7 +2,7 @@
 import math
 
 from .faults import ExprFault
-from .values import INVALID, Box, make_box
+from .values import INVALID, Box, ensure_finite, make_box
 
 FACES = ('x-', 'x+', 'y-', 'y+', 'z-', 'z+')
 CORNERS = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))
@@ -26,6 +26,12 @@ def size(box):
 
 def span(box):
     return math.hypot(*size(box))
+
+
+def volume(box):
+    """Volume from the three axis lengths, including zero for a flat box."""
+    dimensions = ensure_finite(size(box))
+    return 0 if 0 in dimensions else math.prod(dimensions)
 
 
 def corner(box, number):

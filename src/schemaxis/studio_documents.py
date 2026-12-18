@@ -1,57 +1,43 @@
-# Copyright (C) 2026 David L F Gaden
+# Copyright (C) 2026 David L. F. Gaden.
 """Revision-checked Studio document lifecycle, independent of HTTP transport."""
 import copy
-from pathlib import Path
 import uuid
 
 from . import authoring
 from .console_session import CONSOLE_TYPES
-from .core.documents import document_format
+from .document_triage import classify
 from .errors import fail, keys
 
 
-def provider_for(version, preferred=None):
-    """The registered document type that authors ``version``; ``preferred`` wins a tie."""
-    from .adaptors import registry
-    extra = {item['id']: item.get('additionalDocumentVersions', []) for item in registry.discover()['providers']}
-    matches = [name for name, item in sorted(CONSOLE_TYPES.items())
-               if version == item['version'] or version in extra.get(name, [])]
-    if preferred in matches: return preferred
-    return matches[0] if matches else None
-
-
 def open_file(app, request):
-    """Bring a saved input file into the workspace, or focus the document already holding it."""
+    """Open a classified input or return a passive manifest/values view."""
     session = app.session
-    filename = request.get('file')
-    if not isinstance(filename, str) or not filename.strip() or '\x00' in filename:
-        fail('INVALID_REQUEST', 'provide the path of a saved input file', 'file')
-    path = Path(filename).expanduser().absolute()
+    result, source = classify(request.get('file'), request.get('provider'))
+    provider, path = result['provider'], result['file']
+    read_only = request.get('readOnly', False)
+    if type(read_only) is not bool:
+        fail('INVALID_REQUEST', 'Choose whether to open read-only', 'readOnly')
+    if not provider or (provider == 'workflow' and read_only):
+        return {**result, 'view': 'file-inspection', 'source': source}
     for identity, record in session._state['documents'].items():
-        if record.get('file') == str(path):
-            app.focus(identity)
-            return identity
-    try: payload = path.read_bytes()
-    except OSError as error: fail('RESOURCE_NOT_FOUND', str(error), str(path))
-    if len(payload) > authoring.LIMIT: fail('INVALID_SOURCE', 'source exceeds one MiB', str(path))
-    try: source = payload.decode('utf-8')
-    except UnicodeDecodeError: fail('INVALID_SOURCE', 'source must be UTF-8', str(path))
-    document, diagnostics = authoring.analyse(source, lambda value: None, document_format(path))
-    if document is None:
-        fail('INVALID_SOURCE', 'this file is not readable JSON or YAML: ' + diagnostics[0]['message'], str(path))
-    provider = provider_for(document.get('version'), request.get('provider'))
-    if provider is None:
-        fail('UNKNOWN_VERSION', 'this file does not name a document version that an installed adaptor opens',
-             str(path), version=document.get('version'))
-    session.new(path.stem, provider)
-    session.open(str(path))
-    return session.active_document
+        if record.get('file') == path:
+            if not read_only:
+                app.focus(identity)
+            return {**app.document(identity), 'view': result['view']}
+    session.new(result['name'], provider)
+    session.open(path, classified_source=source)
+    return {**app.document(session.active_document), 'view': result['view']}
 
 
 def document_request(app, request):
-    keys(request, ('action', 'id', 'name', 'provider', 'document', 'revision', 'source', 'format', 'file'), 'documents')
+    keys(request, ('action', 'id', 'name', 'provider', 'document', 'revision', 'source', 'format', 'file', 'readOnly'), 'documents')
     session = app.session
     action = request.get('action')
+    if action == 'inspect-file':
+        result, source = classify(request.get('file'))
+        if result['view'] != 'file-inspection' and result['kind'] != 'workflow-input':
+            fail('INVALID_REQUEST', 'Open this input in its adaptor or design window', result['file'])
+        return {**result, 'view': 'file-inspection', 'source': source}
     with app.job_lock:
         if app.busy:
             fail('SESSION_BUSY', 'wait for the current native operation to finish')
@@ -74,9 +60,9 @@ def document_request(app, request):
                 elif initial is not None:
                     session._edit(initial)
             elif action == 'open':
-                identity = open_file(app, request)
+                result = open_file(app, request)
                 app.refresh_snapshot()
-                return app.document(identity)
+                return result
             elif action == 'activate':
                 app.focus(request.get('id'))
             elif action in ('rename', 'duplicate', 'close'):
@@ -85,6 +71,7 @@ def document_request(app, request):
                     fail('UNKNOWN_DOCUMENT', 'document is not in this workspace', 'id')
                 record = session._state['documents'][identity]
                 authoring.check(record, identity, identity, request.get('revision'))
+                root = session._history_root(session._state['nextRevision'] + 1) if action == 'duplicate' else None
                 state = copy.deepcopy(session._state)
                 if action == 'close':
                     if len(state['documents']) == 1:
@@ -105,7 +92,9 @@ def document_request(app, request):
                     if action == 'duplicate':
                         identity = str(uuid.uuid4())
                         state['documents'][identity] = copy.deepcopy(record)
-                        state['documents'][identity].update(file=None, undo=[], redo=[], checkpoints=[], attempts=[])
+                        state['documents'][identity].update(file=None, undo=[], redo=[], checkpoints=[], attempts=[], **root)
+                        for key in ('identityTransition', 'archivedIdentityTransition', 'retiredVertices', 'historyIdentity'):
+                            state['documents'][identity].pop(key, None)
                         state['activeDocument'] = identity
                     state['documents'][identity].update(name=name.strip(), revision=state['nextRevision'])
                 session._commit(state)

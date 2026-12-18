@@ -27,18 +27,6 @@ def checked_transition(request, identity_pointer, new_name, expected_input_diges
     from .spatial_load import Closure
     if not isinstance(request, dict) or not isinstance(request.get('input'), dict):
         fail('INVALID_REQUEST', 'An identity transition needs the whole authored input as an object', '$.input')
-    from .identity_rename import bounded, parts, scopes, resolve_target
-    from .identity_policy import local_identity
-    bounded(request['input'])
-    if not isinstance(expected_input_digest, str) or expected_input_digest != digest(request['input']):
-        fail('STALE_IDENTITY_INPUT', 'The document changed; preview against its current digest')
-    target = parts(identity_pointer, '$identityPointer')
-    _, _, members = scopes(request['input'])
-    base, _, _, _, _, _, descriptor, _ = resolve_target(request['input'], target, members)
-    if (local_identity(descriptor) or descriptor['collection'] != ['nodes']
-            or descriptor['nameProperty'] != 'id' or target[:-2] != base + ('nodes',)):
-        fail('UNSUPPORTED_IDENTITY_TRANSITION', 'Only the exact declared graph node identity slot carries resident data',
-             '$identityPointer')
     candidate = rename_identity(request['input'], identity_pointer, new_name, expected_input_digest)
     if not candidate['identityChanges']:
         fail('IDENTITY_TRANSITION_NOOP', 'The name is unchanged; there is no identity transition to adopt',
@@ -189,7 +177,7 @@ def replay(document, steps):
     references refuse before any caller mutation.
     """
     from .adaptors import registry
-    from .identity_policy import for_route, local_identity
+    from .identity_policy import for_route
     current = document
     for index, (old, new) in enumerate(steps_of(steps)):
         provider, route = registry.resolve(current)
@@ -199,8 +187,6 @@ def replay(document, steps):
                  '$.steps/' + str(index))
         found = []
         for identity in policy['identities']:
-            if local_identity(identity) or identity['collection'] != ['nodes'] or identity['nameProperty'] != 'id':
-                continue
             members = current
             for part in identity['collection']:
                 members = members.get(part) if isinstance(members, dict) else None

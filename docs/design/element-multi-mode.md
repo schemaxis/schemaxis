@@ -10,10 +10,12 @@ an element's settings and chooses **Switch to multi-mode**. Each row
 has its own Name and selection. The same window can restore starting settings to
 selected rows and combine selected new rows into one selection.
 
-ParaView `extractBlock` is the reference implementation. Studio projects one
-shared framework for compact rows, suggested Names and optional Batch actions.
-The adaptor coverage inventory records enabled operations and applicability.
-Runtime documents retain their ordinary node and input contracts.
+The first implementation enables ParaView `extractBlock` only. It also provides
+shared, adaptor-independent naming policies, catalogue projection, row expansion,
+validation and the dialog UI. Other nodes are not yet audited for suitability;
+the absence of a declaration means **not enabled**, not **unsupported**. This
+rubric and `tools/agent-prompts/adaptor-element-authoring.md` define subsequent
+adaptor audits. No runtime contract depends on the authoring metadata.
 
 For an OpenFOAM reader loading all regions, create extracts for `internalMesh`,
 `WT_wall_XP`, `WT_wall_XM` and `Inlet`. They remain independently connectable,
@@ -58,7 +60,8 @@ Shift-click ranges, Ctrl/Cmd-click toggles and mouse box selection (Ctrl/Cmd-dra
 toggles). Where declarations provide meaningful sections, consider section
 Select/Deselect or +/− actions as well. Do not infer scientific groups from names.
 Keep unshown selections and dynamic patterns, explain any explicit snapshot,
-and test ordinary settings and each applicable multi-mode surface. Record gaps in the adaptor coverage inventory.
+and test ordinary settings and each applicable multi-mode surface. This is
+future work for all other adaptors and nodes, alongside naming and multi-mode.
 
 ## Shared declaration and extension contract
 
@@ -66,47 +69,46 @@ Studio's adaptor-owned `guidance.json` operation record accepts `authoring`:
 
 ```json
 {
-  "instanceFields": [
-    {"path": "/options/selectors", "label": "Blocks", "style": "lastSegment"}
-  ],
-  "naming": {},
+  "naming": {
+    "path": "/options/selectors",
+    "style": "lastSegment",
+    "prefix": "extractBlock"
+  },
   "multiMode": {
-    "batchPath": "/options/selectors",
+    "path": "/options/selectors",
+    "label": "Blocks",
+    "grouping": "exact-list",
     "rationale": "Independent extracts share an input while selecting their own blocks."
   }
 }
 ```
 
-Either policy can be supplied independently. The catalogue checks the
-declared paths against the node schema and projects the policies for Studio.
-Existing one-field policies continue to work. The frontend uses the same
-control as the full settings form for each declared row field. An instance field
-can identify an option or an upstream input. Other inputs and options are
-inherited from the captured settings.
+Either policy can be supplied independently. Host validation rejects unknown
+policy keys. The catalogue projects the policy alongside the literal schema;
+the frontend contains no adaptor-name switch. Declarations are Studio-only and
+are never inserted into an authored workflow or passed to native applications.
 
-Naming combines literal values in field order. A field can use the last segment
-of a slash-separated selector or the count of entries in a list. A record field
-can select one declared member property for the Name while rendering the whole
-record in Settings. The prefix defaults to the operation.
-Expressions use the ordinary generated fallback instead of being evaluated.
-Batch acts on a single declared list. Split and fan-out copy other settings.
-Grouping requires those settings and inputs to agree.
+The initial bounded implementation supports one row-varying option at
+`/options/<key>` and reuses its existing schema control. `exact-list` grouping
+means a stable union of literal string selections. Naming supports a string or
+string list, using `literal` text or the `lastSegment` of a slash-separated
+selector. Nonliteral expressions receive the ordinary generated fallback name;
+they are never evaluated to produce a name. Prefix defaults to the operation.
 
-An adaptor can require validation of the complete candidate through the existing
-host planner before Apply. FreeCAD uses this for Body ownership. HDF5 uses it
-for the object and link namespace. Blender uses it for bindings, tracks and
-other settings where a row can affect an existing owner. Inside a workflow the
-planner checks the candidate in its authored workflow scope.
-
-Nested records that have no separate Name can expose their own distinguishing
-settings as compact rows. HDF5 object rows edit paths and Blender material
-binding rows edit the object and material. A nested policy can limit multi-mode
-to a document setting or a member kind, such as Blender cloth caches.
+Future adaptors needing several varying fields, nested paths, scalar dimensions,
+conditional gates, per-row output destinations or other grouping semantics must
+extend and validate the shared contract first. Do not squeeze unrelated semantics
+into `exact-list`, add an application-name branch, or claim these extensions are
+already implemented. Require schema-path/type checks and tests for each new kind.
 
 ## Settings, selection and grouping
 
-Saved node Names stay fixed in Studio Settings and multi-mode to preserve
-references. Users can choose the Name before adding an instance.
+The saved-identity restrictions described in this reference section record the
+initial implementation. The later **Existing Names remain editable** requirement
+supersedes those restrictions as the target for the universal rollout, including
+reference-aware renaming and batch-membership updates. Use the
+[Sol coordinator prompt](../../tools/agent-prompts/adaptor-authoring-coordinator.md)
+for that rollout; do not treat legacy restrictions as semantic exemptions.
 
 The dialog begins in **Single instance** mode. **Switch to multi-mode** captures
 its complete settings once and opens an exclusive instance view: the ordinary
@@ -138,10 +140,10 @@ starting input. It does not expose a second ordinary settings form.
   starter had an explicit Name before activation, the first child retains it.
   Existing rows and rows edited after activation are retained, including a row
   whose only edit was its Name. Closing its expanded header also completes the starter and
-  protects it from replacement. If the selection requests an instance whose
-  selection, inputs and settings already match a row, the action reports the
-  conflict and the draft rows stay as they were. Changing the batch selection
-  preserves earlier instances and edited groups. Patterns and
+  protects it from replacement. An already matching instance is skipped only when
+  its selection, inputs and all other settings match (Name is excluded from this
+  comparison). Repeating the action adds no duplicates. Changing the batch selection never
+  silently deletes earlier instances or replaces edited groups. Patterns and
   exclusions cannot be split without explicit, safely enumerated choices.
 - Each instance header is a keyboard-accessible button showing its Name and
   complete selected group. Clicking it, or pressing Enter/Space while focused,
@@ -298,87 +300,14 @@ portable batch metadata, reference-aware removal of saved batch members,
 compound varying fields, automatic pattern fan-out
 and destination-aware writer batches are deliberately outside this first phase.
 
-## Saved Names
+## Existing Names remain editable
 
 Name suggestions use the instance's own settings and data, and yield to the
-first user edit. Users choose the Name before they add an instance. A saved
-node Name is fixed in ordinary Settings, multi-mode rows and Properties to
-preserve references. Existing checked rename APIs retain their scoped support.
-
-## Reuse the settings that distinguish an instance
-
-Declare the ordered settings that distinguish an instance once in adaptor
-guidance. Use their values to suggest a Name and use their existing schema
-controls in compact multi-mode rows. New rows inherit the remaining settings
-and inputs from the captured starting instance. Share the field declaration
-within an operation family when its field semantics match. A family can still
-record a naming formatter, a row-specific override or a reason multi-mode
-does not apply.
-
-An operation can declare up to four ordered instance fields. Operations
-without a batch path can still add and edit several compact rows. The
-`extractBlock` reference varies Blocks. Its assembly stays fixed.
-
-ParaView Threshold varies the lower and upper bounds while inheriting the
-starting input and array. It offers compact rows without Batch. Point and cell
-array subset controls on ParaView conversion and Pass Arrays filters load exact
-names from the selected input's reported association. Users can enter an exact
-name manually and retain selections that the current inspection omits.
-
-Studio Settings uses the shared subset control for unique arrays of literal
-schema-enumerated strings. These choices come from the declaration. Selecting
-shown items preserves selections outside the current filter.
-
-Compact rows also cover independent primitive sources in ParaView, Blender,
-FreeCAD and Godot, plus representative Octave and QGIS operations.
-An authored operation selector or a schema branch that occupies one property
-has no sibling slot. An output writer needs a separate publication contract
-for Batch because it owns a destination.
-
-The generated ParaView Extract Block picker lists literal full paths in the
-selected assembly, so matching leaf labels remain distinct. Its compact rows
-vary the paths and inherit the starting assembly. Octave output selection
-lists declared table nodes and retains their authored output order.
-
-Generated ParaView data readers get compact source rows when their declaration
-has one file constructor and no inputs. Name suggestions use file basenames.
-Reader fields backed by a native array-selection domain offer its available
-names, including disabled names. This is separate from the arrays in the
-reader's output. It does not inspect a writer's managed readback file before
-the file has been published. Writer loss acknowledgements are explicit choices
-from the comparison contract.
-
-Generated ParaView filters with typed required data ports can use those ports as
-compact row fields. Explicit adaptor guidance takes precedence when a smaller
-set of options better distinguishes instances. Named inputs on different output
-ports remain distinct. Multi-input fields retain the order in which inputs were
-chosen.
-
-File-list controls can append a subset of the files shown in the Studio browser.
-Users can browse several folders before applying the selection. Selected paths
-are appended in selection order and existing authored entries keep their order.
-A ParaView reader therefore keeps the timeline ordering chosen for a file series.
-
-A named member of a nested collection can use the same instance editor.
-Blender uses field guidance to select the compact controls for individual
-material, geometry and compositor node kinds and scene objects. **Create
-sibling instances** starts from the selected member and adds draft siblings to
-the owning list. The original Name and existing graph links are preserved.
-Apply the enclosing settings to save the updated list.
-
-Nested policies can also declare an applicability condition or a field that
-must be unique within the collection. For example, ngspice allows sibling
-components for DC and AC sweeps, and ExifTool requires each captured media entry
-to have a distinct path. Both rules are checked before the enclosing edit is
-applied. When two neighbouring collections share one Name namespace, such as
-Blender attributes and UV maps, suggestions account for names in both.
-
-ParaView managed writer rows select the input and accepted losses for separate
-publication Names. The planner assigns each output its own path. Blender
-geometry exports can use Batch to create one publication per selected object
-while inheriting the format and frame.
-
-ParaView scene rows can vary geometry, images, exports and visibility while
-sharing the same pipeline. Each scene keeps its own publication Name. The
-existing single-scene rule applies when a document requests an editable state
-bundle. Blender and Shotcut declare at most one scene or timeline, respectively.
+first user edit. Existing Names remain editable in ordinary settings, saved
+multi-mode rows and Properties. A semantic identity restriction needs a concrete
+explanation; an existing ID alone is not a reason to lock the field. Renaming is
+a reference-aware transaction across consumers and remembered batch membership,
+with collision checks, Cancel and one-step Undo/Redo. Never rewrite unrelated
+matching strings. Audit this independently of naming suggestions, multi-mode and
+subset controls. This requirement is part of the remaining adaptor rollout;
+spatial value renaming is implemented separately in the shared core.

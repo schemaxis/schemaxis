@@ -11,11 +11,12 @@ import {installDocumentActions} from './documents.mjs';
 import {helpWindow} from './help/help.mjs';
 import {setupWindow} from './setup.mjs';
 import {schedulesWindow} from './schedules.mjs';
+import {fileInspectionWindow} from './file-inspection.mjs';
 import {resultsWindow} from './results.mjs';
 
 export function registerWindows(ctx) {
   for (const type of [startWindow, settingsWindow, designerWindow, workbenchWindow, runnerWindow,
-    schemaEditorWindow, setupWindow, schedulesWindow, resultsWindow, helpWindow]) {
+    schemaEditorWindow, setupWindow, schedulesWindow, resultsWindow, helpWindow, fileInspectionWindow]) {
     ctx.windows.register(type);
   }
   installDocumentActions(ctx);

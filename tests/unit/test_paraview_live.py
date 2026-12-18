@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from schemaxis.core.faults import SchemaxisError
 from schemaxis.adaptors.paraview.live import LiveSession
@@ -20,6 +20,28 @@ def document(radius=1):
 
 
 class ParaViewLiveHostTests(unittest.TestCase):
+    def test_resident_inspection_keeps_named_sweeps_and_bounds_dependencies(self):
+        from schemaxis.adaptors.paraview.studio import inspect_input
+        from schemaxis.spatial_actions import Draft
+        from schemaxis.spatial_load import Closure
+        authored = document()
+        authored['dimensions'] = {
+            'box': {'$expr': 'extents(ball)'},
+            'start': {'$expr': "sweep(box.min, box.max, samples, 'path')"},
+            'samples': 3,
+        }
+        authored['nodes'].append({'id': 'seed', 'filter': 'line',
+                                  'options': {'start': {'$expr': 'dimensions.start'}, 'end': [4, 4, 4]}})
+        live = Mock()
+        live.inspect.return_value = {'node': 'seed'}
+        result = inspect_input(authored, 'seed', 'pvbatch', 'unused', live_data=live)
+        self.assertEqual(result, {'available': True, 'node': 'seed'})
+        live.inspect.assert_called_once_with({'input': authored}, 'seed', port=0, geometry=False,
+                                            locations={'paraview': ['pvbatch']})
+        closure = Closure(Draft({'input': authored}).selected)
+        self.assertEqual(closure.upstream(['seed']), ['ball', 'seed'])
+        self.assertEqual(closure.document(['ball', 'seed'], None)['dimensions'], authored['dimensions'])
+
     def test_reader_inspection_keeps_native_names_when_mesh_display_is_unavailable(self):
         from schemaxis.adaptors.paraview.studio import inspect_input
         authored = {'version': 'schemaxis/1', 'nodes': [

@@ -12,6 +12,15 @@ CAPABILITIES = {'modes': ['serial', 'mpi'], 'mpiDriver': 'normal pvbatch (one Py
                 'clusterQualification': False}
 
 
+def runtime_releases():
+    """Choices for local Studio publication, with the existing operation boundary."""
+    from schemaxis_adaptors.paraview.versions import release_matrix
+    return {'releases': release_matrix(), 'scope': 'Other releases have no declaration.',
+            'mpi': 'Multiple ranks permit images, native distributed geometry and integral measurements. '
+                   'Use serial execution for editable state bundles, custom exports or glTF.',
+            'mpiOperations': sorted(MPI_OPERATIONS)}
+
+
 def validate_mpi(document):
     from .job import plan
     from schemaxis.pipeline import markers

@@ -166,6 +166,7 @@ export function valueCandidates(root) {
     const add = (value, suffix, name) => { result.push({...entry, name: entry.name + name, pointer: entry.pointer + suffix, value}); };
     if (Array.isArray(entry.value)) entry.value.forEach((v, i) => add(v, '/' + i, '.' + ('xyz'[i] || i)));
     if (entry.value?.min && entry.value?.max) for (const key of ['min', 'max']) {
+      if (!Array.isArray(entry.value[key])) continue;
       add(entry.value[key], '/' + key, '.' + key);
       entry.value[key].forEach((v, i) => add(v, `/${key}/${i}`, `.${key}.${'xyz'[i]}`));
     }

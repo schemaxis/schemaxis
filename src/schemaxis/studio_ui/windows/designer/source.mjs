@@ -17,7 +17,7 @@ export function createSourceTab(ctx, model) {
     ...(ctx.store.get().adaptors || []).flatMap((item) => item.routes || [item.version])];
   const registry = new SchemaRegistry((version) => ctx.call(() => ctx.api.get('/api/schema', {version}),
     {title: 'Design schema unavailable'}), {versions});
-  const editor = createJsonEditor(host, {registry, changeDelay: 0,
+  const editor = createJsonEditor(host, {registry, changeDelay: 0, readOnly: !model.writable(),
     suggestions: ctx.setting('editor.suggestions') !== false,
     getFunctions: () => ctx.api.get('/api/functions'),
     commonProperties: (pointer, document) => commonProperties(metadata, document, pointer),
@@ -38,14 +38,15 @@ export function createSourceTab(ctx, model) {
       status.textContent = result.valid ? 'Valid design source' : `${result.diagnostics.length} source problems`;
     }
   }}, 'Validate');
-  const library = createLibrary({ctx, editor, getDocument: value, changed: update});
+  const library = createLibrary({ctx, editor, getDocument: value, changed: update, writable: model.writable});
   const sourceFormat = h('select', {'aria-label': 'Design source format', onChange: event => {
     if (!editor.convertFormat(event.target.value)) event.target.value = editor.getOption('format') || 'json';
     update();
   }}, h('option', {value: 'json'}, 'JSON'), h('option', {value: 'yaml'}, 'YAML'));
-  const element = h('div', {class: 'dz-tab-panel dz-source-panel'}, library.bar, library.section,
-    h('div', {class: 'dz-source-toolbar'}, sourceFormat,
-      h('button', {class: 'button small', onClick: () => variables.pick()}, 'Value at cursor…'),
+  const tools = h('div', {}, library.bar, library.section);
+  const pick = h('button', {class: 'button small', onClick: () => variables.pick()}, 'Value at cursor…');
+  const element = h('div', {class: 'dz-tab-panel dz-source-panel'}, tools,
+    h('div', {class: 'dz-source-toolbar'}, sourceFormat, pick,
       status, h('span', {class: 'grow'}), validate, reload, save), host);
   let active = false;
   let baseline = '';
@@ -60,7 +61,7 @@ export function createSourceTab(ctx, model) {
     id: `${command.id}:source:${model.documentId}`})};
 
   function syncCommands() {
-    const visible = active && element.isConnected && element.closest('.window')?.hidden !== true;
+    const visible = model.writable() && active && element.isConnected && element.closest('.window')?.hidden !== true;
     if (commandsActive && !visible) {
       reportDiagnostics(ctx, editor, {document: model.documentId, title: 'Design source diagnostics'});
       editor.stopFill();
@@ -102,9 +103,12 @@ export function createSourceTab(ctx, model) {
 
   function update() {
     const dirty = editor.getValue() !== baseline;
-    save.disabled = !dirty || loading;
+    const readOnly = !model.writable();
+    editor.setReadOnly(readOnly);
+    tools.hidden = sourceFormat.hidden = pick.hidden = reload.hidden = save.hidden = readOnly;
+    save.disabled = readOnly || !dirty || loading;
     reload.disabled = !dirty;
-    status.textContent = dirty ? shown !== model.store.get().revision
+    status.textContent = readOnly ? 'Read-only source' : dirty ? shown !== model.store.get().revision
       ? 'Design changed elsewhere; discard to load it. Your source edits are kept.' : 'Unapplied source changes'
       : 'Canvas edits are saved automatically. Source changes apply as one undo step.';
   }
@@ -139,6 +143,7 @@ export function createSourceTab(ctx, model) {
   }
 
   async function apply() {
+    if (!model.writable()) return;
     editor.flushDiagnostics();
     const source = editor.getValue();
     loading = true;
@@ -164,6 +169,7 @@ export function createSourceTab(ctx, model) {
   element.addEventListener('keydown', onKeydown);
   const offActivation = ctx.bus.on('window-activated', syncCommands);
   const offChange = editor.onChange(update);
+  const offReadOnly = model.store.watch(state => state.readOnly, () => { update(); syncCommands(); });
   const unsubscribe = model.store.watch((state) => state.revision, () => load());
   update();
   return {element, isDirty: () => editor.getValue() !== baseline,
@@ -190,6 +196,7 @@ export function createSourceTab(ctx, model) {
       offActivation();
       element.removeEventListener('keydown', onKeydown);
       library.destroy();
+      offReadOnly();
       offChange();
       unsubscribe();
       editor.destroy();

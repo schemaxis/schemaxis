@@ -8,13 +8,16 @@ import copy
 import json
 import re
 from .storage import encoded, load
-from .core.documents import load_document
+from .core.documents import load_document, refuse_surrogates
 from .errors import fail
 from .core.faults import SchemaxisError
 from .observations import at_pointer
 
 LIMIT = 1024 * 1024
-FIELDS = ('document', 'name', 'file', 'selected', 'source', 'sourceFormat', 'diagnostics', 'identityTransition')
+FIELDS = ('document', 'name', 'file', 'selected', 'source', 'sourceFormat', 'diagnostics', 'identityTransition',
+          'archivedIdentityTransition', 'vertex', 'batches')
+# A new child never inherits its parent's incoming identity evidence or history vertex.
+INCOMING = ('identityTransition', 'archivedIdentityTransition', 'vertex', 'batches')
 
 
 def text(record):
@@ -33,13 +36,23 @@ def check(record, identity, expected_document, expected_revision):
 
 
 def analyse(source, validate, format="json"):
-    if not isinstance(source, str) or len(source.encode('utf-8')) > LIMIT:
+    """Parse source to its document and diagnostics; parsed text with surrogate code points is a draft."""
+    if not isinstance(source, str):
         fail('INVALID_SOURCE', 'source must be UTF-8 JSON or YAML text no larger than one MiB')
-    document = None
+    try:
+        size = len(source.encode('utf-8'))
+    except UnicodeEncodeError as error:
+        fail('UNSUPPORTED_TEXT', 'source text holds a UTF-16 surrogate code point and is not UTF-8 text; '
+             'nothing was published', offset=error.start)
+    if size > LIMIT:
+        fail('INVALID_SOURCE', 'source must be UTF-8 JSON or YAML text no larger than one MiB')
+    document = parsed = None
     try:
         # Retain exact syntax coordinates before strict duplicate/nonfinite checks.
         if format == "json": json.loads(source)
-        document = load(source) if format == "json" else load_document(source, format)
+        parsed = load(source) if format == "json" else load_document(source, format)
+        refuse_surrogates(parsed)
+        document = parsed
         if not isinstance(document, dict):
             fail('INVALID_DOCUMENT', 'authored document must be an object')
         validate(document)
@@ -48,7 +61,18 @@ def analyse(source, validate, format="json"):
         return None, [{'code': 'INVALID_JSON', 'message': error.msg, 'location': '$',
                        'line': error.lineno, 'column': error.colno, 'offset': error.pos}]
     except SchemaxisError as error:
-        return document, [source_diagnostic(source, document, error.fault.to_dict(), format)]
+        return document, [source_diagnostic(source, parsed, error.fault.to_dict(), format)]
+
+
+def accept(document):
+    """A validator that adds no provider checks."""
+    return None
+
+
+def unsupported(source, format="json"):
+    """The surrogate-text diagnostic of parsable source, or None; other faults are left to their drafts."""
+    _, diagnostics = analyse(source, accept, format)
+    return next((item for item in diagnostics if item['code'] == 'UNSUPPORTED_TEXT'), None)
 
 
 def replace(state, identity, values):
@@ -56,7 +80,8 @@ def replace(state, identity, values):
     record = result['documents'][identity]
     record['undo'].append(snapshot(record))
     record['redo'] = []
-    record.pop('identityTransition', None)
+    for key in INCOMING:
+        record.pop(key, None)
     record.update(copy.deepcopy(values))
     result['nextRevision'] += 1
     record['revision'] = result['nextRevision']
@@ -247,6 +272,7 @@ def source_diagnostic(source, document, fault, format="json"):
 
 
 def render(record, document):
+    refuse_surrogates(document)
     if record.get('sourceFormat', 'json') == 'yaml':
         from .core.yaml_documents import reconcile, dump
         return reconcile(text(record), document) if record.get('document') is not None else dump(document)

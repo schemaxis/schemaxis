@@ -19,7 +19,9 @@ from schemaxis.core.declarations import validate_arguments
 from schemaxis.core.faults import Fault,SchemaxisError
 from schemaxis.dispatch import cancellation_requested
 from schemaxis.errors import fail,keys
-from schemaxis.native_command import execute
+from schemaxis.native_command import (
+    execute, isolated_environment_source, matches_isolated_launcher, write_isolated_launcher,
+)
 from . import png
 
 VERSION='schemaxis.imagemagick/1'
@@ -160,14 +162,16 @@ def inputs(stage,p):
     return names
 
 
-def launcher(directory,stage,command,p):
+def launcher(directory,stage,command,p, *, library_aware=False):
     # A minimal child environment prevents per-user MAGICK_* path/module overrides.
     env={'LANG':'C','LC_ALL':'C','HOME':str(directory/'config'),'XDG_CONFIG_HOME':str(directory/'config'),'MAGICK_CONFIGURE_PATH':str(directory/'config'),'MAGICK_TEMPORARY_PATH':str(directory/'config'),'MAGICK_THREAD_LIMIT':'1'}
     return ('import hashlib,json,os,resource,stat\nfrom pathlib import Path\n'+f'command={command!r}\npaths={[str(directory/n) for n in inputs(stage,p)]!r}\nbindings={{}}\n'
         +'resource.setrlimit(resource.RLIMIT_AS,(1073741824,1073741824))\nresource.setrlimit(resource.RLIMIT_FSIZE,(16777216,16777216))\nresource.setrlimit(resource.RLIMIT_CPU,(60,60))\n'
         +'for name in paths:\n    fd=os.open(name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))\n    with os.fdopen(fd,"rb") as stream:\n        info=os.fstat(stream.fileno())\n'
         +f'        if not stat.S_ISREG(info.st_mode) or info.st_size>{png.BYTES}: raise ValueError("invalid captured native input")\n        data=stream.read({png.BYTES+1})\n'
-        +'    bindings[name]=hashlib.sha256(data).hexdigest()\n'+f'Path({str(directory/(stage+"-inputs.json"))!r}).write_text(json.dumps(bindings,sort_keys=True))\nos.execve(command[0],command,{env!r})\n')
+        +'    bindings[name]=hashlib.sha256(data).hexdigest()\n'+f'Path({str(directory/(stage+"-inputs.json"))!r}).write_text(json.dumps(bindings,sort_keys=True))\n'
+        + 'os.execve(command[0],command,' + isolated_environment_source(repr(env), library_aware=library_aware)
+        + ')\n')
 
 
 def check_policy_listing(directory,p,listing):
@@ -241,7 +245,9 @@ def run(document,directory,*,executable=None,timeout=300):
         (directory/'config').mkdir();(directory/'config/policy.xml').write_text(policy(directory,p))
         cmds=commands(str(executable),directory,p,summary)
         for stage,command in cmds.items():
-            path=directory/(stage+'-launcher.py');path.write_text(launcher(directory,stage,command,p));execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic())
+            path=directory/(stage+'-launcher.py')
+            write_isolated_launcher(path, launcher, directory, stage, command, p)
+            execute([sys.executable,str(path)],directory,stage,deadline-time.monotonic(), isolated=True)
             if stage=='version':check_runtime(bounded(directory/'version.stdout').decode().strip())
             if stage=='policy':check_policy_listing(directory,p,bounded(directory/'policy.stdout').decode())
         atomic_json(directory/'raster-summary.json',inspect(directory,p));runtime=bounded(directory/'version.stdout').decode().strip()
@@ -278,7 +284,7 @@ def verify(directory,require_result=True):
         for stage,command in cmds.items():
             submission=read(directory,stage+'-submission.json');interpreter=submission.get('interpreter',{}).get('executable');path=directory/(stage+'-launcher.py')
             if not isinstance(interpreter,str) or not Path(interpreter).is_absolute() or submission.get('nativeCommand')!=[interpreter,str(path)] or type(submission.get('exitCode')) is not int or submission['exitCode']!=0:fail('VERIFICATION_FAILED','native command/completion differs',stage)
-            if bounded(path).decode()!=launcher(directory,stage,command,p):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
+            if not matches_isolated_launcher(bounded(path).decode(), launcher, directory, stage, command, p):fail('VERIFICATION_FAILED','trusted native launcher differs',stage)
             if read(directory,stage+'-inputs.json')!={str(directory/n):digest(directory,n) for n in inputs(stage,p)}:fail('VERIFICATION_FAILED','native raster input binding differs',stage)
         runtime=bounded(directory/'version.stdout').decode().strip()
         check_runtime(runtime)

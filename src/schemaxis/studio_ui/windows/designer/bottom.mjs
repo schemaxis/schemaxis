@@ -97,6 +97,7 @@ function createNamingTab(ctx, model) {
   };
 
   const insert = (token) => {
+    if (!model.writable()) return;
     const start = pattern.selectionStart ?? pattern.value.length;
     const end = pattern.selectionEnd ?? start;
     pattern.setRangeText(token, start, end, 'end');
@@ -132,10 +133,17 @@ function createNamingTab(ctx, model) {
     list,
     h('p', {class: 'hint'}, 'Names apply after a run verifies: Studio links each verified artifact under named/ '
       + 'without renaming native outputs. Values are sanitised: . → p, - → m, others → _.'));
+  const syncReadOnly = () => {
+    const readOnly = !model.writable();
+    pattern.readOnly = width.readOnly = save.hidden = readOnly;
+    element.querySelector('.dz-token-row').hidden = readOnly;
+  };
+  const offRole = model.store.watch((state) => state.readOnly, syncReadOnly);
   const unsubscribe = model.store.watch((state) => state.projection, load);
+  syncReadOnly();
   load();
   return {element, isDirty: () => initialised && (pattern.value !== (saved.pattern || settingPattern())
-    || Number(width.value) !== (saved.indexWidth || settingWidth())), dispose: unsubscribe};
+    || Number(width.value) !== (saved.indexWidth || settingWidth())), dispose() { unsubscribe(); offRole(); }};
 }
 
 export function createBottom(ctx, model) {

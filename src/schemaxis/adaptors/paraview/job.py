@@ -10,7 +10,7 @@ from schemaxis.core.faults import SchemaxisError
 from schemaxis.documents import resolve_document
 from schemaxis.core.declarations import validate_value
 from schemaxis.core.times import resolve_times, validate_selection
-from schemaxis.adaptors.paraview.mvp.runners import require_paraview, PARAVIEW_OFFSCREEN
+from schemaxis.adaptors.paraview.mvp.runners import publication_interpreter, PARAVIEW_OFFSCREEN
 from schemaxis.dispatch import SubprocessRunner
 from schemaxis.errors import fail, keys
 from .parallel_files import file_digest, verify_manifest, verify_piece_evidence, verify_reduction_evidence
@@ -27,12 +27,11 @@ def plan(document):
 
 
 def schedule(master, outputs):
-    for time_index, _ in enumerate(master.times):
-        for scene in outputs:
-            selected = master.select(scene['selection']['roots'])
-            for visit in selected.visits():
-                if visit['timeIndex'] == time_index:
-                    yield scene, visit
+    selected = [(scene, master.select(scene['selection']['roots'])) for scene in outputs]
+    for time_index in range(len(master.times)):
+        for scene, selection in selected:
+            for visit in selection.visits(time_index=time_index):
+                yield scene, visit
 
 
 def identities(scene, visit):
@@ -278,6 +277,20 @@ def inspection_plan(document, *, draft=False):
     return master, outputs, resolved
 
 
+def inspect_times(runner, prefix, master, time_request, directory):
+    """Inspect the named native source and apply the authored time selector."""
+    source = (prefix + 'from schemaxis.adaptors.paraview.native_inspect import inspect_time_source\n'
+              + f'inspect_time_source(json.loads({json.dumps(master.document)!r}), '
+              + f'{time_request["source"]!r}, {str(directory)!r})\n')
+    submission = runner(source)
+    atomic_json(directory / 'inspection-submission.json', submission.to_dict())
+    inspection = json.loads((directory / 'inspection.json').read_text())
+    if inspection.get('fault'):
+        from schemaxis.core.faults import Fault
+        raise SchemaxisError(Fault(**inspection['fault']))
+    return resolve_times(time_request['select'], inspection['times'])
+
+
 def run(document, directory, *, roots=None, timeout=300):
     authored = copy.deepcopy(document)
     document, resolution = resolve_document(copy.deepcopy(document))
@@ -286,13 +299,37 @@ def run(document, directory, *, roots=None, timeout=300):
     time_request = document.get('times') if isinstance(document.get('times'), dict) else None
     if time_request is not None:
         master, outputs, resolved = inspection_plan(document)
-        source = time_request.get('source')
     else:
         master, outputs, resolved = plan(document)
     directory = Path(directory).expanduser().absolute()
     if directory.exists() or directory.is_symlink():
         fail('OUTPUT_EXISTS', 'choose a new output directory', str(directory))
-    interpreter = require_paraview(roots)
+    from schemaxis import studio_execution
+    from schemaxis.configuration import library_directories
+    from schemaxis.dispatch import remaining_timeout, resources, thread_environment
+    from schemaxis_adaptors.paraview.versions import release_support, versions_for
+    scheduler = studio_execution.current()
+    allocation = resources()
+    ranks = allocation.get('ranks', 1)
+    mode = 'mpi' if ranks > 1 else 'serial'
+    isolated = None
+    if scheduler:
+        if ranks > 1:
+            isolated = 'native MPI launch'
+        elif library_directories('paraview'):
+            isolated = 'application library directories'
+        elif any(scene.get('stateBundle') for scene in outputs):
+            isolated = 'independent state bundle reload'
+    if scheduler and not isolated:
+        from . import studio_batch
+        interpreter = studio_batch.interpreter_for(roots)
+    else:
+        interpreter = publication_interpreter(roots).probe(timeout=remaining_timeout(min(timeout, 10)))
+    support = release_support(interpreter.version, mode)
+    if interpreter.version not in versions_for(mode):
+        fail('UNSUPPORTED_APPLICATION_VERSION', support['reason'], '$.interpreter',
+             **support, ranks=ranks, supported=list(versions_for(mode)))
+    remaining_timeout(timeout)
     directory.mkdir()  # Deliberately does not invent missing parents.
     atomic_json(directory / 'authored.json', authored)
     atomic_json(directory / 'document-resolution.json', resolution)
@@ -306,26 +343,32 @@ def run(document, directory, *, roots=None, timeout=300):
     try:
         prefix = f'import sys, json\nsys.path.insert(0, {str(directory / "runtime.zip")!r})\n'
         if time_request is not None:
-            inspection_source = (prefix + 'from schemaxis.adaptors.paraview.native_inspect import inspect_time_source\n' +
-                                 f'inspect_time_source(json.loads({json.dumps(master.document)!r}), '
-                                 f'{time_request["source"]!r}, {str(directory)!r})\n')
-            inspection_submission = runner(inspection_source)
-            atomic_json(directory / 'inspection-submission.json', inspection_submission.to_dict())
-            inspection = json.loads((directory / 'inspection.json').read_text())
-            if inspection.get('fault'):
-                from schemaxis.core.faults import Fault
-                raise SchemaxisError(Fault(**inspection['fault']))
-            selected = resolve_times(time_request['select'], inspection['times'])
+            selected = inspect_times(runner, prefix, master, time_request, directory)
             atomic_json(directory / 'time-selection.json', selected.to_dict())
             document['times'] = list(selected.values)
             master, outputs, resolved = plan(document)
         atomic_json(directory / 'analytic-bindings.json', master.analytic_bindings)
         atomic_json(directory / 'input.json', master.document)
         atomic_json(directory / 'plan.json', resolved)
-        source = (prefix + 'from schemaxis.adaptors.paraview.native_run import execute\n' +
-                  f'execute(json.loads({json.dumps(master.document)!r}), {str(directory)!r})\n')
-        submission = runner(source)
-        atomic_json(directory / 'submission.json', submission.to_dict())
+        if scheduler and not isolated:
+            submission = studio_batch.submit(scheduler, interpreter, snapshot, hashlib.sha256(snapshot).hexdigest(),
+                                             master, directory, timeout)
+        else:
+            source = (prefix + 'from schemaxis.adaptors.paraview.native_run import execute\n' +
+                      f'execute(json.loads({json.dumps(master.document)!r}), {str(directory)!r}, '
+                      f'expected_version={interpreter.version!r})\n')
+            submission = runner(source).to_dict()
+            if isolated:
+                submission['isolatedReason'] = isolated
+        submission['execution'] = {'mode': mode, 'ranks': ranks,
+                                   'threadEnvironment': thread_environment('paraview', allocation)}
+        if ranks > 1:
+            from schemaxis_adaptors.paraview.parallel import launcher_version
+            remaining_timeout(timeout)
+            launcher = allocation['mpiexec']
+            submission['execution'].update(mpiLauncher=launcher, mpiLauncherVersion=launcher_version(launcher))
+            remaining_timeout(timeout)
+        atomic_json(directory / 'submission.json', submission)
         if any(scene.get('stateBundle') for scene in outputs):
             # Independent proof: a fresh process loads a relocated copy of each bundle.
             from .handback import reload as reload_bundles

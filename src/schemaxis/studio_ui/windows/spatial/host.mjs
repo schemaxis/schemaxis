@@ -14,7 +14,7 @@ export async function spatialAction(api, action, request) {
 }
 
 /** Preview existing marker forms through an isolated named entry; never evaluate in Studio. */
-export async function previewSpatial(api, root, value, base = '', {destination} = {}) {
+export async function previewSpatial(api, root, value, base = '', {destination, sourceName} = {}) {
   // Literal references need no expression interpretation; text and booleans are
   // outside spatial_eval's record types and must remain usable by Variables.
   try {
@@ -37,30 +37,50 @@ export async function previewSpatial(api, root, value, base = '', {destination} 
   const target = destination === undefined ? {entries: [{scope: scope.workflow ? 'workflow' : 'document', section: 'definitions', key}]}
     : {expression: `definitions.${key}`, destination};
   const result = await spatialAction(api, 'spatial_eval', spatialRequest(input, base, undefined, target));
-  return resolvedValue(result.records?.[0]);
+  const record = result.records?.[0];
+  if (sourceName && target.expression && record?.state === 'fault') {
+    const message = record.fault.message.replaceAll('`' + target.expression + '`', '`' + sourceName + '`');
+    return resolvedValue({...record, fault: {...record.fault, message}});
+  }
+  return resolvedValue(record);
 }
 
 export function resolvedValue(record) {
   if (record?.state !== 'resolved') {
-    const fault = Error(record?.fault?.message || record?.reason || 'Unresolved');
+    const fault = Error(record?.fault?.message || spatialRecordMessage(record?.reason));
     fault.code = record?.fault?.code || record?.reason || 'unresolved';
+    fault.type = record?.type;
     throw fault;
   }
   return record.value;
+}
+
+/** Explain an unresolved value without replacing a more specific host fault. */
+export function spatialRecordMessage(reason) {
+  return {
+    'needs-data': 'Waiting for Live Data',
+    'needs-state': 'Waiting for a sweep or time position',
+    'awaits-producer': 'Waiting for an earlier operation',
+    'stale-data': 'Live Data needs refresh for this input',
+  }[reason] || 'Unresolved';
 }
 
 /** Rename in the shared core so checked expression references follow the entry. */
 export async function saveSpatial(api, root, identity, value, previous, literal = false) {
   const renaming = previous && previous.name !== identity.name;
   const write = literal ? writeLiteral : writeSpatialValue;
-  let next = write(root, renaming ? {...identity, name: previous.name} : identity, value, previous);
-  if (!renaming) return next;
-  const response = await spatialAction(api, 'spatial_rename', spatialRequest(next, identity.base, undefined,
-    {section: previous.group, name: previous.name, newName: identity.name}));
+  const next = write(root, renaming ? {...identity, name: previous.name} : identity, value, previous);
+  return renaming ? renameSpatial(api, next, previous, identity.name) : next;
+}
+
+/** Rename a saved value in place and rewrite references to it. */
+export async function renameSpatial(api, next, previous, name) {
+  const response = await spatialAction(api, 'spatial_rename', spatialRequest(next, previous.base, undefined,
+    {section: previous.group, name: previous.name, newName: name}));
   if (!next.version.startsWith('schemaxis.workflow-design/')) return response.input;
   next.workflow = response.input;
   const escape = text => text.replaceAll('~','~0').replaceAll('/','~1');
-  const old = `/${previous.group}/${escape(previous.name)}`, dest = `/${identity.group}/${escape(identity.name)}`;
+  const old = `/${previous.group}/${escape(previous.name)}`, dest = `/${previous.group}/${escape(name)}`;
   if (previous.workflow) for (const parameter of Object.values(next.parameters || {})) {
     const target = parameter.target;
     if (target?.scope === 'workflow' && (target.pointer === old || target.pointer.startsWith(old+'/')))

@@ -2,7 +2,7 @@
 // Camera state and navigation for the 3D viewer, in normalised model space
 // (the model fits the unit sphere). Pure functions: each returns a new camera.
 //
-// camera = {yaw, pitch, target, scale, projection: 'orthographic'|'perspective',
+// camera = {yaw, pitch, roll, target, scale, projection: 'orthographic'|'perspective',
 //           navigation: 'orbit'|'walk', eye, speed}
 // `scale` is the half-height of the view at the target plane.
 
@@ -29,6 +29,7 @@ export function createCamera() {
   return {
     yaw: ISO_YAW,
     pitch: ISO_PITCH,
+    roll: 0,
     target: [0, 0, 0],
     scale: 1.2,
     projection: 'orthographic',
@@ -36,6 +37,15 @@ export function createCamera() {
     eye: [0, 0, 3],
     speed: 1,
   };
+}
+
+/** Keep the viewpoint fixed in model coordinates across a new normalised frame. */
+export function reframeCamera(camera, previous, next) {
+  const factor = previous.radius / next.radius;
+  function reframe(point) {
+    return point.map((value, axis) => value * factor + (previous.centre[axis] - next.centre[axis]) / next.radius);
+  }
+  return {...camera, target: reframe(camera.target), eye: reframe(camera.eye), scale: camera.scale * factor};
 }
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -54,7 +64,7 @@ export function eyeOf(camera) {
   if (camera.navigation === 'walk') {
     return camera.eye;
   }
-  return add(camera.target, mul(basis(camera.yaw, camera.pitch).forward, focalDistance(camera.scale)));
+  return add(camera.target, mul(basis(camera.yaw, camera.pitch, camera.roll).forward, focalDistance(camera.scale)));
 }
 
 /** Projection parameters for projectPoint / screenRay / pickGeometry. */
@@ -63,6 +73,7 @@ export function viewParameters(camera, aspect, nx = 0, ny = 0) {
     mode: projectionMode(camera),
     yaw: camera.yaw,
     pitch: camera.pitch,
+    roll: camera.roll,
     target: camera.target,
     scale: camera.scale,
     eye: eyeOf(camera),
@@ -77,7 +88,7 @@ export function viewParameters(camera, aspect, nx = 0, ny = 0) {
  * ({minimum, maximum}) the projected box is fitted tightly; otherwise the unit sphere.
  */
 export function fitCamera(camera, aspect, bounds = null) {
-  const {right, up, forward} = basis(camera.yaw, camera.pitch);
+  const {right, up, forward} = basis(camera.yaw, camera.pitch, camera.roll);
   if (!bounds) {
     const distance = 1.15 / Math.sin(Math.atan(Math.tan(WALK_FOV / 2) * Math.min(1, aspect)));
     return {...camera, target: [0, 0, 0], scale: 1.15 / Math.min(1, aspect), eye: mul(forward, distance)};
@@ -92,9 +103,10 @@ export function fitCamera(camera, aspect, bounds = null) {
     halfHeight = Math.max(halfHeight, Math.abs(dot(point, up)));
     halfDepth = Math.max(halfDepth, Math.abs(dot(point, forward)));
   }
-  const margin = camera.projection === 'perspective' || camera.navigation === 'walk' ? 1.25 : 1.1;
-  const scale = clamp(Math.max(halfHeight, halfWidth / aspect, 0.01) * margin, MIN_SCALE, MAX_SCALE);
-  const eye = add(centre, mul(forward, focalDistance(scale) + halfDepth));
+  const perspective = camera.projection === 'perspective' || camera.navigation === 'walk';
+  const scale = clamp(Math.max(halfHeight, halfWidth / aspect, 0.01) * 1.1
+    + (perspective ? halfDepth * Math.tan(WALK_FOV / 2) : 0), MIN_SCALE, MAX_SCALE);
+  const eye = add(centre, mul(forward, focalDistance(scale)));
   return {...camera, target: centre, scale, eye};
 }
 
@@ -102,9 +114,14 @@ export function orbitCamera(camera, deltaYaw, deltaPitch) {
   return {...camera, yaw: camera.yaw + deltaYaw, pitch: clamp(camera.pitch + deltaPitch, -PITCH_LIMIT, PITCH_LIMIT)};
 }
 
+/** Rotate the screen basis around the viewing axis. */
+export function rollCamera(camera, angle) {
+  return {...camera, roll: ((camera.roll || 0) + angle) % (2 * Math.PI)};
+}
+
 /** Pan by a screen offset in CSS pixels for a viewport of the given height. */
 export function panCamera(camera, dx, dy, viewportHeight) {
-  const {right, up} = basis(camera.yaw, camera.pitch);
+  const {right, up} = basis(camera.yaw, camera.pitch, camera.roll);
   const walk = camera.navigation === 'walk';
   const factor = (2 * (walk ? camera.speed : camera.scale)) / Math.max(1, viewportHeight);
   const offset = add(mul(right, -dx * factor), mul(up, dy * factor));
@@ -117,12 +134,12 @@ export function panCamera(camera, dx, dy, viewportHeight) {
  */
 export function zoomCamera(camera, factor, nx = 0, ny = 0, aspect = 1) {
   if (camera.navigation === 'walk') {
-    const forward = basis(camera.yaw, camera.pitch).forward;
+    const forward = basis(camera.yaw, camera.pitch, camera.roll).forward;
     const step = Math.log(factor) * camera.speed * 1.3;
     return {...camera, eye: add(camera.eye, mul(forward, step))};
   }
   const scale = clamp(camera.scale * factor, MIN_SCALE, MAX_SCALE);
-  const {right, up} = basis(camera.yaw, camera.pitch);
+  const {right, up} = basis(camera.yaw, camera.pitch, camera.roll);
   const under = add(mul(right, nx * aspect), mul(up, ny));
   return {...camera, scale, target: add(camera.target, mul(under, camera.scale - scale))};
 }
@@ -133,7 +150,7 @@ export function viewCamera(camera, name) {
   if (!view) {
     throw Error(`Unknown view: ${name}`);
   }
-  const next = {...camera, yaw: view.yaw, pitch: view.pitch};
+  const next = {...camera, yaw: view.yaw, pitch: view.pitch, roll: 0};
   if (camera.navigation === 'walk') {
     next.eye = add(camera.target, mul(basis(view.yaw, view.pitch).forward, focalDistance(camera.scale)));
   }
@@ -145,7 +162,7 @@ export function setNavigation(camera, navigation) {
   if (navigation === camera.navigation) {
     return camera;
   }
-  const forward = basis(camera.yaw, camera.pitch).forward;
+  const forward = basis(camera.yaw, camera.pitch, camera.roll).forward;
   if (navigation === 'walk') {
     return {...camera, navigation, eye: add(camera.target, mul(forward, focalDistance(camera.scale)))};
   }
@@ -154,7 +171,7 @@ export function setNavigation(camera, navigation) {
 
 /** One walk step: keys is a Set of KeyboardEvent.code values, dt in seconds. */
 export function walkStep(camera, keys, dt) {
-  const {right, forward} = basis(camera.yaw, camera.pitch);
+  const {right, forward} = basis(camera.yaw, camera.pitch, camera.roll);
   const amount = (positive, negative) => Number(keys.has(positive)) - Number(keys.has(negative));
   const movement = add(add(mul(forward, amount('KeyS', 'KeyW')), mul(right, amount('KeyD', 'KeyA'))),
     [0, 0, amount('KeyE', 'KeyQ')]);
@@ -177,6 +194,8 @@ export function blendCameras(from, to, t) {
     ...to,
     yaw: from.yaw + deltaYaw * t,
     pitch: mix(from.pitch, to.pitch),
+    roll: (from.roll || 0) + Math.atan2(Math.sin((to.roll || 0) - (from.roll || 0)),
+      Math.cos((to.roll || 0) - (from.roll || 0))) * t,
     scale: Math.exp(mix(Math.log(from.scale), Math.log(to.scale))),
     target: from.target.map((value, i) => mix(value, to.target[i])),
     eye: from.eye.map((value, i) => mix(value, to.eye[i])),

@@ -46,7 +46,7 @@ export function loopPanel(model, actions, loop) {
   const saved = loop.config || null;
   let algorithm = (saved && saved.algorithm) || (configurable[0] && configurable[0].id);
   const values = {...(configurable.find((item) => item.id === algorithm) || {}).defaults, ...(saved || {})};
-  const select = h('select', {class: 'select', name: 'algorithm', 'aria-label': 'Algorithm'},
+  const select = h('select', {class: 'select', disabled: !model.writable(), name: 'algorithm', 'aria-label': 'Algorithm'},
     configurable.map((item) => h('option', {value: item.id, selected: item.id === algorithm}, item.label)));
   const reason = h('p', {class: 'hint'});
   const fields = h('div', {class: 'dz-loop-fields'});
@@ -63,7 +63,7 @@ export function loopPanel(model, actions, loop) {
         continue;
       }
       const current = inputs[field.key] ? inputs[field.key].value : values[field.key] ?? defaults[field.key];
-      const input = h('input', {class: 'input', type: 'number', name: field.key, step: field.step, min: field.min,
+      const input = h('input', {class: 'input', readOnly: !model.writable(), type: 'number', name: field.key, step: field.step, min: field.min,
         max: field.max, value: current === undefined ? '' : String(current)});
       const message = h('div', {class: 'error-text'});
       input.addEventListener('input', () => {
@@ -114,7 +114,7 @@ export function loopPanel(model, actions, loop) {
     h('div', {class: 'muted'}, `${loop.edgeIds.length} connections close this loop.`)),
     section('Controller',
       h('div', {class: 'field'}, h('label', {}, 'Algorithm'), select), reason, fields, error,
-      h('div', {class: 'dz-sticky-actions'},
+      h('div', {class: 'dz-sticky-actions', hidden: !model.writable()},
         h('button', {class: 'button primary', onClick: save}, icon('check'), 'Save loop settings'))),
     future.length ? section('Future methods', h('ul', {class: 'dz-future'}, future.map((item) => h('li', {},
       h('details', {},

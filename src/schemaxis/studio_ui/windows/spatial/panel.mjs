@@ -1,7 +1,8 @@
 // Copyright (C) 2026 David L. F. Gaden.
 import {openLiveData} from './live-data.mjs';
 import {spatialSession} from './session.mjs';
-import {spatialInput, reportSpatialCheck} from '../../editor/spatial-input.mjs';
+import {reportSpatialCheck} from '../../editor/spatial-input.mjs';
+import {expressionEditor, loadExpressionCatalogue} from '../../editor/expression-editor.mjs';
 import {saveSpatial, spatialAction, spatialRequest} from './host.mjs';
 import {escapeSegment} from '../../editor/json-pointer.mjs';
 import {h, mount} from '../../lib/dom.mjs';
@@ -128,13 +129,12 @@ export async function manageSpatial(ctx, snapshot) {
       const name = h('input', {class: 'input', 'aria-label': 'Spatial name', value: current?.name || 'spatialValue'});
       const group = select('Spatial group', GROUPS.map(g => [g, g])); group.value = current?.group || 'definitions';
       group.disabled = Boolean(current);
-      const shared = spatialInput({label: 'Spatial expression', value: current?.value ?? {$expr: ''}});
+      const shared = expressionEditor({label: 'Spatial expression', value: current?.value ?? {$expr: ''},
+        catalogue: () => loadExpressionCatalogue(ctx.api, staged, owner.value, current?.pointer)});
       name.addEventListener('input',()=>{name.dataset.userNamed='true';});
       if(current)name.dataset.userNamed='true';
-      shared.element.addEventListener('input',()=>suggestName(name,shared.element.value));
+      shared.input.addEventListener('input',()=>suggestName(name,shared.input.value));
       if(!current)suggestName(name,'expression');
-      const completion = h('datalist', {id: 'spatial-functions'}, session.functions.map(fn => h('option', {value: fn.name})));
-      shared.element.setAttribute('list', 'spatial-functions');
       const status = h('output', {class: 'hint', 'aria-live': 'polite'});
       let checking = false, ticket = 0;
       const candidate = async () => {
@@ -147,7 +147,7 @@ export async function manageSpatial(ctx, snapshot) {
         const result = await spatialAction(ctx.api, 'spatial_check', spatialRequest(draft.next, draft.base, session.draft,
           {expression: draft.value.$expr, destination: draft.destination}));
         if (serial !== ticket || !shared.element.isConnected) return false;
-        if (shared.element.value === (typeof draft.value.$expr === 'string' ? draft.value.$expr : '')) reportSpatialCheck(shared.element, result);
+        if (shared.input.value === draft.value.$expr) reportSpatialCheck(shared.input, result);
         const spatial = ['scalar', 'vector', 'box'].includes(result.type);
         status.textContent = !result.ok ? result.fault?.message || 'Expression refused'
           : spatial ? `${result.type} · ${result.phase}` : 'Choose an expression of type scalar, vector or box.';
@@ -156,12 +156,12 @@ export async function manageSpatial(ctx, snapshot) {
       const act = save => ctx.call(async () => {
         if (checking) return;
         checking = true;
-        const serial = ++ticket, before = staged, text = shared.element.value, scope = owner.value;
+        const serial = ++ticket, before = staged, text = shared.input.value, scope = owner.value;
         try {
           const draft = await candidate();
           if (!await checked(draft, serial)) return;
           if (closed || !shared.element.isConnected || serial !== ticket || scope !== owner.value
-              || before !== staged || text !== shared.element.value) return;
+              || before !== staged || text !== shared.input.value) return;
           if (save) {
             staged = draft.next; session.edit(staged); expressionMode = false; selected = null;
             drawEditor(); await refresh();
@@ -171,7 +171,7 @@ export async function manageSpatial(ctx, snapshot) {
       });
       for (const control of [shared.element, name, group]) control.addEventListener('input', () => { ticket++; status.textContent = ''; });
       mount(editor, h('h4', {}, current ? 'Edit expression' : 'New expression'), field('Name', name), field('Group', group),
-        field('Number, name or expression', shared.element), completion, status,
+        field('Number, name or expression', shared.element), status,
         h('p', {class: 'hint'}, 'Use dataExtents for all readers, or extents(nodeId) for one node. For example: inflate(dataExtents, 0.1). The volume builder writes expressions for you.'),
         button('Check expression', () => act(false)), button(current ? 'Update expression' : 'Add expression', () => act(true)));
       return;
@@ -264,6 +264,7 @@ export async function openSpatial(ctx) {
   if (existing) return manageSpatial(ctx, await existing.window.variableContext());
   const record = await ctx.api.get('/api/document', {id});
   return manageSpatial(ctx, {root: record.document, identity: record.id, revision: record.revision, label: record.name, applyLabel: 'Save changes to workspace', commit: async root => {
+    if (ctx.role() === 'user') throw Error('The input is read-only.');
     await ctx.api.post('/api/authoring', {action: 'patch', document: id, revision: record.revision,
       edits: [{op: 'replace', path: '', value: root}]});
     await ctx.refresh();

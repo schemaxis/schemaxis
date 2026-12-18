@@ -319,6 +319,26 @@ def resolve(pipeline, completed, *, directory=None):
     return visit(pipeline), handoffs
 
 
+def prepare_job(job, completed, budget, timeout, operations=()):
+    """Resolve verified handoffs and enforce the original allocation before dispatch."""
+    with execution_deadline(timeout):
+        effective, handoffs = resolve(job['document'], completed)
+    if job['dependencies'] or handoffs:
+        actual = requests({'id': job['operation'], 'document': effective,
+                           'execution': {k:v for k,v in job['resources'].items() if k in ('threads','ranks','memoryMB','gpus','mpiexec')}}, budget)
+        if actual != job['resources']:
+            fail('INVALID_EXECUTION', 'resolved inputs need a different declared allocation', job['id'])
+        if job['timeIndices'] is not None:
+            # Validate limits over the complete authored time
+            # sequence, not only its smaller dispatched chunks.
+            original = next(op['document'] for op in operations if op['id'] == job['operation'])
+            with execution_deadline(timeout):
+                full, _ = resolve(original, completed)
+            registry.plan(full, legacy=True)
+        registry.plan(effective, legacy=True)
+    return effective, handoffs
+
+
 def run_native(document, directory, roots=None, blender=None, timeout=300, freecad=None, *, locations=None):
     return registry.run(document, directory, locations=locations, roots=roots, blender=blender, freecad=freecad, timeout=timeout)
 
@@ -409,7 +429,45 @@ def _execute(document, directory, operations, budget, jobs, roots, blender, time
             if all(outcomes.get(job['id'], {}).get('status') == 'succeeded' for job in members):
                 completed[operation['id']] = [outcomes[job['id']] for job in members]
 
+    def publish():
+        if cancel.is_set():
+            fail('RUNNER_CANCELLED', 'workflow cancelled before completion was recorded')
+        from .publication_metadata import publish_artifacts
+        aggregate = [artifact for job in jobs
+                     for artifact in json.loads((Path(outcomes[job['id']]['directory'])/'verification.json').read_text())['artifacts']]
+        publish_artifacts(directory, aggregate)
+        status.update(status='succeeded', verified=True)
+        save()
+
     save()
+    from .studio_execution import current
+    if not resume and current() is not None and len(jobs) > 1:
+        from . import studio_graph
+        if studio_graph.eligible(jobs):
+            status['scheduler'] = {'record': '.scheduler/run.json', 'starts': 'Studio operation dispatches'}
+            lock = threading.Lock()
+
+            def progress(job, outcome):
+                with lock:
+                    if job in pending:
+                        pending.remove(job)
+                    if outcome is None:
+                        running[job['id']] = job
+                    else:
+                        running.pop(job['id'], None)
+                        outcomes[job['id']] = outcome
+                    save()
+
+            try:
+                status['schedulerSha256'] = studio_graph.execute(
+                    directory, jobs, budget, timeout, cancel, worker, progress)
+                publish()
+                return status
+            except BaseException as error:
+                status.update(status='failed', verified=False, fault=str(error))
+                save()
+                raise
+
     with ThreadPoolExecutor(max_workers=budget['maxWorkers']) as pool:
         try:
             while pending or running:
@@ -427,21 +485,7 @@ def _execute(document, directory, operations, budget, jobs, roots, blender, time
                     # never cache a resolution across scheduler polls.
                     if any(used[key]+job['resources'][key] > budget[key] for key in used):
                         continue
-                    with execution_deadline(timeout):
-                        effective, handoffs = resolve(job['document'], completed)
-                    if job['dependencies'] or handoffs:
-                        actual = requests({'id': job['operation'], 'document': effective,
-                                           'execution': {k:v for k,v in job['resources'].items() if k in ('threads','ranks','memoryMB','gpus','mpiexec')}}, budget)
-                        if actual != job['resources']:
-                            fail('INVALID_EXECUTION', 'resolved inputs need a different declared allocation', job['id'])
-                        if job['timeIndices'] is not None:
-                            # Validate limits over the complete authored time
-                            # sequence, not only its smaller dispatched chunks.
-                            original = next(op['document'] for op in operations if op['id'] == job['operation'])
-                            with execution_deadline(timeout):
-                                full, _ = resolve(original, completed)
-                            registry.plan(full, legacy=True)
-                        registry.plan(effective, legacy=True)
+                    effective, handoffs = prepare_job(job, completed, budget, timeout, operations)
                     parent = directory/job['operation']/('batch-' + str(job['batch']))
                     parent.mkdir(parents=True, exist_ok=True)
                     attempts = sorted(parent.glob('attempt-*'))
@@ -514,14 +558,7 @@ def _execute(document, directory, operations, budget, jobs, roots, blender, time
                     save()
             if failure:
                 raise failure
-            if cancel.is_set():
-                fail('RUNNER_CANCELLED', 'workflow cancelled before completion was recorded')
-            from .publication_metadata import publish_artifacts
-            aggregate = [artifact for job in jobs
-                         for artifact in json.loads((Path(outcomes[job['id']]['directory'])/'verification.json').read_text())['artifacts']]
-            publish_artifacts(directory, aggregate)
-            status.update(status='succeeded', verified=True)
-            save()
+            publish()
         except BaseException as error:
             cancel.set()
             # Workers retain their own attempt evidence; preserve successful completions.
@@ -548,6 +585,10 @@ def verify(directory):
     outcomes = saved.get('jobs', [])
     if [item.get('id') for item in outcomes] != [job['id'] for job in jobs]:
         fail('VERIFICATION_FAILED', 'job membership/order differs')
+    owners = {}
+    if 'schedulerSha256' in saved or 'scheduler' in saved or any('sharedWith' in job for job in outcomes):
+        from . import studio_graph
+        owners = studio_graph.verify(directory, jobs, budget, saved)
     completed = {}
     count = 0
     aggregate = []
@@ -556,7 +597,7 @@ def verify(directory):
             fail('VERIFICATION_FAILED', 'job identity or allocation differs', job['id'])
         effective, handoffs = resolve(job['document'], completed, directory=directory)
         target = owned_path(directory, outcome['directory'], kind='directory')
-        parent = directory/job['operation']/('batch-'+str(job['batch']))
+        parent = directory/owners.get(job['operation'], job['operation'])/('batch-'+str(job['batch']))
         if target.parent != parent or not re.fullmatch('attempt-[0-9]+', target.name) or target.resolve().parent != parent.resolve():
             fail('VERIFICATION_FAILED', 'attempt escaped its job directory', job['id'])
         if outcome.get('effective') != effective or not same_handoffs(outcome.get('handoffs'), handoffs):

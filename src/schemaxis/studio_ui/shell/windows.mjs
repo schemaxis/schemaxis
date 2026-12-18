@@ -32,7 +32,7 @@ export class WindowManager {
     if (definition && definition.singleton) {
       return type;
     }
-    return params.document ? `${type}:${params.document}${params.operation ? `:${params.operation}` : ''}`
+    return params.document ? `${type}:${params.document}${params.operation ? `:${params.operation}` : ''}${params.readOnly ? ':read-only' : ''}`
       : `${type}:${params.id || Date.now()}`;
   }
 
@@ -145,7 +145,7 @@ export class WindowManager {
         title: instance.subtitle ? `${instance.title} — ${instance.subtitle}` : instance.title,
         onClick: () => this.activate(key),
         onContextmenu: (event) => {
-          if (!instance.params.document || this.ctx.role() === 'user') return;
+          if (!instance.params.document || this.ctx.role() === 'user' || instance.window.isReadOnly?.()) return;
           event.preventDefault();
           documentMenu(this.ctx, instance.params.document, {x: event.clientX, y: event.clientY});
         },

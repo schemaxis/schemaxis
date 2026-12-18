@@ -7,31 +7,32 @@
 //
 // Pick payload: {type: 'face'|'edge'|'vertex', object, subelement, point: [x, y, z] (world),
 //   revision, document?, label, objectLabel, source: 'pointer'|'keyboard'}
+// spatial-selection payload: {kind: 'box', id: authored overlay ID}.
 
 import {h} from '../lib/dom.mjs';
 import {createEmitter, createFrame, readTokens, watchTheme} from './common.mjs';
-import {blendCameras, createCamera, fitCamera, setNavigation, viewCamera} from './camera.mjs';
+import {blendCameras, createCamera, fitCamera, reframeCamera, rollCamera, setNavigation, viewCamera, viewParameters} from './camera.mjs';
 import {elementPoint, ensureBvh, prepareGeometry} from './geometry.mjs';
 import {
-  describeElement, drawParameters, nextSection, PALETTE_TOKENS, paletteFromTokens, pickAt, projectWorld, referenceFor,
+  describeElement, drawParameters, nextSection, objectBounds, PALETTE_TOKENS, paletteFromTokens, pickAt, PICK_RADIUS_PX, projectWorld, referenceFor,
   sectionPosition, toolbarState,
 } from './viewer3d-scene.mjs';
 import {createRenderer} from './viewer3d-gl.mjs';
 import {buildToolbar, createGizmo} from './viewer3d-controls.mjs';
 import {attachNavigation} from './viewer3d-input.mjs';
-import {overlayBounds, prepareOverlays} from './spatial-overlay.mjs';
+import {overlayBounds, pickOverlayBox, prepareOverlays, setBoxOpacity} from './spatial-overlay.mjs';
 
 export function createViewer3d(container, options = {}) {
   const events = createEmitter();
   const frame = createFrame(container, {kind: 'viewer3d', label: options.label || '3D Viewer',
     emptyMessage: options.emptyMessage || 'No geometry loaded'});
   const canvas = h('canvas', {class: 'vw-canvas', tabindex: '0', 'aria-label': '3D view. Drag or arrow keys '
-    + 'rotate, Shift pans, wheel or plus/minus zooms, F fits, 0–6 snap views, P toggles perspective, '
+    + 'rotate, Alt-drag or comma/period rolls, Shift pans, wheel or plus/minus zooms, F fits, 0–6 snap views, P toggles perspective, '
     + '[ and ] step through elements, Enter references the selected element.'});
   const gizmo = createGizmo((name) => setView(name));
   const hint = h('div', {class: 'vw-hint'});
   frame.body.append(canvas, gizmo.element, hint);
-  const statusLeft = h('span', {class: 'vw-status-main'}, 'No element selected');
+  const statusLeft = h('span', {class: 'vw-status-main', role: 'status'}, 'No element selected');
   const statusRight = h('span', {class: 'vw-status-meta'});
   frame.status.append(statusLeft, statusRight);
 
@@ -40,6 +41,9 @@ export function createViewer3d(container, options = {}) {
   let overlayItems = [];
   let overlays = prepareOverlays([]);
   let overlaySelected = -1;
+  const opacities = new Map();
+  let pickMode = null;
+  const selectedBox = () => overlays.boxes.get(overlays.ids[overlaySelected]);
   const coordinateFrame = () => mesh?.elements.length ? mesh : overlays.frame;
   const fitBounds = () => overlayBounds(mesh?.elements.length ? mesh : null, overlays);
   const hasContent = () => Boolean(mesh?.elements.length || overlays.lines.length || overlays.dots.length);
@@ -47,6 +51,7 @@ export function createViewer3d(container, options = {}) {
   let section = {axis: -1, cut: 0, side: 1};
   let wireframe = false;
   let selected = -1;
+  let selectedObject = null;
   let hovered = -1;
   let colours = null;
   let frameRequest = 0;
@@ -58,6 +63,9 @@ export function createViewer3d(container, options = {}) {
 
   const toolbar = buildToolbar({
     fit: () => fit(),
+    action: viewAction,
+    chooseBox: chooseBox,
+    opacity: changeOpacity,
     view: (name) => setView(name),
     projection: (mode) => setProjection(mode),
     navigation: (mode) => setNavigationMode(mode),
@@ -116,6 +124,7 @@ export function createViewer3d(container, options = {}) {
       cut: section.cut,
       side: section.side,
       selected,
+      selectedObject: mesh?.objectRanges.get(selectedObject),
       hovered,
       wireframe,
       colours,
@@ -124,11 +133,16 @@ export function createViewer3d(container, options = {}) {
   }
 
   function updateToolbar() {
-    toolbar.update(toolbarState(camera, section, hasContent() ? {...coordinateFrame(), bounds: fitBounds()} : null, wireframe, Boolean(renderer?.derivatives)));
+    toolbar.update({...toolbarState(camera, section, hasContent() ? {...coordinateFrame(), bounds: fitBounds()} : null,
+      wireframe, Boolean(renderer?.derivatives)), boxes: overlays.boxes, selectedBox: selectedBox(),
+      hasSelection: Boolean(selectedBox() || selectedObject !== null || selected >= 0),
+      hasContent: hasContent(), hasFaces: Boolean(mesh?.triangleCount)});
     hint.textContent = camera.navigation === 'walk'
       ? 'WASD move · Q/E down/up · Drag look · Shift-drag pan'
       : 'Drag rotate · Shift/right-drag pan · Wheel zoom · F fit';
-    if (mesh?.elements.length) hint.textContent += ' · Click reference';
+    if (pickMode) hint.textContent = pickMode === 'pivot'
+      ? 'Click a visible surface for the orbit centre · Esc cancels' : 'Click a Spatial box outline · Esc cancels';
+    else if (mesh?.elements.length) hint.textContent += ' · Alt-drag roll · Click reference';
   }
 
   function animateTo(next) {
@@ -151,12 +165,12 @@ export function createViewer3d(container, options = {}) {
     return {rect, nx, ny};
   }
 
-  function hitAt(clientX, clientY) {
+  function hitAt(clientX, clientY, surfaceOnly = false) {
     if (!mesh || renderer?.lost) {
       return null;
     }
     const {rect, nx, ny} = viewAt(clientX, clientY);
-    return pickAt(mesh, camera, section, nx, ny, rect.width / rect.height, rect.height);
+    return pickAt(mesh, camera, section, nx, ny, rect.width / rect.height, rect.height, surfaceOnly);
   }
 
   const reference = (element, point, source) => referenceFor(mesh, element, point, source);
@@ -164,25 +178,30 @@ export function createViewer3d(container, options = {}) {
 
   function emitPick(element, point, source) {
     selected = element.index;
+    selectedObject = element.object;
+    overlaySelected = -1;
+    updateToolbar();
     statusLeft.textContent = describe(element);
     invalidate();
     events.emit('pick', reference(element, point, source));
   }
 
   function hoverAt(clientX, clientY) {
+    if (pickMode) return;
     hoverPoint = [clientX, clientY];
     if (hoverRequest) {
       return;
     }
     hoverRequest = requestAnimationFrame(() => {
       hoverRequest = 0;
+      if (pickMode) return;
       const [x, y] = hoverPoint;
       const hit = hitAt(x, y);
       const index = hit ? hit.element.index : -1;
       canvas.classList.toggle('vw-can-pick', index >= 0);
       if (index !== hovered) {
         hovered = index;
-        statusLeft.textContent = hit ? describe(hit.element) : describe(mesh?.elements[selected]);
+        statusLeft.textContent = hit ? describe(hit.element) : selectionLabel();
         events.emit('hover', hit ? reference(hit.element, hit.point, 'pointer') : null);
         invalidate();
       }
@@ -201,19 +220,12 @@ export function createViewer3d(container, options = {}) {
     render,
     aspect,
     ndcAt: (x, y) => viewAt(x, y),
-    click: (x, y) => {
-      const hit = hitAt(x, y);
-      if (hit) {
-        emitPick(hit.element, hit.point, 'pointer');
-      } else {
-        statusLeft.textContent = 'No native element at this point';
-      }
-    },
+    click: clickAt,
     hover: hoverAt,
     leave: () => {
       if (hovered >= 0) {
         hovered = -1;
-        statusLeft.textContent = describe(mesh?.elements[selected]);
+        statusLeft.textContent = selectionLabel();
         events.emit('hover', null);
         invalidate();
       }
@@ -223,19 +235,105 @@ export function createViewer3d(container, options = {}) {
     toggleProjection: () => setProjection(camera.projection === 'perspective' ? 'orthographic' : 'perspective'),
     step: (direction) => stepSelection(direction),
     referenceSelected: () => referenceSelected(),
-    clearSelection: () => select(null),
+    clearSelection: () => {
+      if (pickMode) {
+        pickMode = null;
+        statusLeft.textContent = 'Pick cancelled';
+        updateToolbar();
+        return;
+      }
+      select(null);
+      events.emit('selection', null);
+    },
   });
+
+  function clickAt(x, y) {
+    if (pickMode === 'box') {
+      const {nx, ny, rect} = viewAt(x, y);
+      const hit = pickOverlayBox(overlays, viewParameters(camera, rect.width / rect.height, nx, ny),
+        section, rect.height, PICK_RADIUS_PX);
+      if (hit) chooseBox(hit.id);
+      else statusLeft.textContent = 'No Spatial box outline here. Pick again or press Escape.';
+      return;
+    }
+    const hit = hitAt(x, y, pickMode === 'pivot');
+    if (pickMode === 'pivot') {
+      if (hit) {
+        pickMode = null;
+        animation = null;
+        camera = {...camera, target: hit.localPoint};
+        statusLeft.textContent = 'Orbit centre set on ' + describe(hit.element);
+        updateToolbar();
+        invalidate();
+      } else statusLeft.textContent = 'No visible surface here. Pick again or press Escape.';
+    } else if (hit) emitPick(hit.element, hit.point, 'pointer');
+    else statusLeft.textContent = 'No native element at this point';
+  }
+
+  function chooseBox(id) {
+    const box = overlays.boxes.get(id);
+    if (!box) return;
+    pickMode = null;
+    overlaySelected = box.index;
+    selected = -1;
+    selectedObject = null;
+    statusLeft.textContent = 'Spatial box: ' + box.label;
+    updateToolbar();
+    invalidate();
+    events.emit('spatial-selection', {kind: 'box', id: box.id});
+  }
+
+  function changeOpacity(value) {
+    const box = selectedBox();
+    if (!box || !setBoxOpacity(overlays, box, value)) return;
+    opacities.set(box.id, value);
+    renderer?.updateBox(box);
+    updateToolbar();
+    invalidate();
+  }
+
+  function viewAction(action) {
+    pickMode = null;
+    if (action === 'box' || action === 'pivot') {
+      pickMode = action;
+      hovered = -1;
+      statusLeft.textContent = action === 'pivot' ? 'Choose orbit centre on a visible surface' : 'Choose a Spatial box outline';
+    } else if (action === 'fitSelected') {
+      const bounds = selectedBox()?.bounds || objectBounds(mesh, selectedObject ?? mesh?.elements[selected]?.object);
+      if (bounds) animateTo(fitCamera(camera, aspect(), bounds));
+    } else if (action === 'resetPivot') {
+      const bounds = fitBounds();
+      if (bounds) {
+        animation = null;
+        camera = {...camera, target: bounds.minimum.map((v, i) => (v + bounds.maximum[i]) / 2)};
+        statusLeft.textContent = 'Orbit centre reset to data centre';
+      }
+    } else if (action === 'rollLeft' || action === 'rollRight') {
+      animation = null;
+      camera = rollCamera(camera, (action === 'rollLeft' ? -1 : 1) * Math.PI / 12);
+    }
+    updateToolbar();
+    invalidate();
+    canvas.focus({preventScroll: true});
+  }
 
   function stepSelection(direction) {
     if (!mesh?.elements.length) {
       return;
     }
+    if (pickMode) return;
+    overlaySelected = -1;
+    selectedObject = null;
     const count = mesh.elements.length;
     selected = selected < 0 ? (direction > 0 ? 0 : count - 1) : (selected + direction + count) % count;
     statusLeft.textContent = `${describe(mesh.elements[selected])} — Enter to reference`;
+    updateToolbar();
+    events.emit('selection', reference(mesh.elements[selected], null, 'keyboard'));
+    invalidate();
   }
 
   function referenceSelected() {
+    if (pickMode) return;
     const element = mesh?.elements[selected];
     if (!element) {
       return;
@@ -276,7 +374,7 @@ export function createViewer3d(container, options = {}) {
   }
 
   function fit() {
-    animateTo(fitCamera(camera, aspect(), fitBounds()));
+    if (hasContent()) animateTo(fitCamera(camera, aspect(), fitBounds()));
   }
 
   function setView(name) {
@@ -291,6 +389,7 @@ export function createViewer3d(container, options = {}) {
   }
 
   function setNavigationMode(mode) {
+    pickMode = null;
     navigation.clearKeys();
     camera = setNavigation(camera, mode === 'walk' ? 'walk' : 'orbit');
     updateToolbar();
@@ -314,9 +413,32 @@ export function createViewer3d(container, options = {}) {
   function select(ref) {
     const element = ref && mesh?.elements.find((item) => item.object === ref.object && item.id === ref.subelement);
     selected = element ? element.index : -1;
-    statusLeft.textContent = describe(element);
+    selectedObject = element?.object ?? null;
+    overlaySelected = -1;
+    updateToolbar();
+    statusLeft.textContent = selectionLabel();
     invalidate();
     return Boolean(element);
+  }
+
+  function selectionLabel() {
+    if (selectedBox()) return 'Spatial box: ' + selectedBox().label;
+    const element = mesh?.elements[selected];
+    if (element) return describe(element);
+    return mesh?.objects.find(item => item.id === selectedObject)?.label || selectedObject || describe(null);
+  }
+
+  /** Highlight a named object without manufacturing a subelement pick. */
+  function selectObject(id, {keepElement = false} = {}) {
+    overlaySelected = -1;
+    selectedObject = mesh?.objectRanges.has(id) ? id : null;
+    if (!keepElement) {
+      selected = -1;
+      statusLeft.textContent = selectionLabel();
+    }
+    invalidate();
+    updateToolbar();
+    return Boolean(selectedObject);
   }
 
   function setTheme() {
@@ -324,38 +446,49 @@ export function createViewer3d(container, options = {}) {
     invalidate();
   }
 
-  async function load(input) {
+  async function load(input, {keepFrame = false, preserveView, current = () => true} = {}) {
     const token = ++loadToken;
-    frame.setState('loading', 'Preparing geometry…');
+    if (!keepFrame) frame.setState('loading', 'Preparing geometry…');
     let prepared, preparedOverlays;
     try {
       const data = await input;
       // Let the loading state paint before a potentially long synchronous preparation.
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
-      if (token !== loadToken) {
+      if (token !== loadToken || !current()) {
         return null;
       }
       prepared = prepareGeometry(data);
-      preparedOverlays = prepareOverlays(overlayItems, prepared.elements.length ? prepared : null);
+      preparedOverlays = prepareOverlays(overlayItems, prepared.elements.length ? prepared : null, opacities);
     } catch (error) {
-      if (token === loadToken) {
+      if (token === loadToken && current() && !keepFrame) {
         showError(error?.message || String(error));
       }
+      if (token === loadToken && current() && keepFrame) throw error;
       return null;
     }
-    if (token !== loadToken) {
+    if (token !== loadToken || !current()) {
       return null;
     }
     const sameDocument = mesh && mesh.document === prepared.document && mesh.objects.length > 0;
+    const resetView = preserveView === undefined ? !sameDocument : !preserveView;
+    if (mesh && preserveView) {
+      camera = reframeCamera(camera, mesh, prepared);
+      if (animation) animation = {...animation, from: reframeCamera(animation.from, mesh, prepared),
+        to: reframeCamera(animation.to, mesh, prepared)};
+      if (section.axis >= 0) section = nextSection(section, {position: sectionPosition(mesh, section)}, prepared);
+    }
+    pickMode = null;
     mesh = prepared;
     selected = -1;
+    selectedObject = null;
     hovered = -1;
     renderer?.upload(mesh);
     overlays = preparedOverlays;
     renderer?.uploadOverlays(overlays);
-    if (!sameDocument) {
+    if (resetView) {
       needsFit = true;
-      camera = {...camera, yaw: createCamera().yaw, pitch: createCamera().pitch};
+      animation = null;
+      camera = {...camera, yaw: createCamera().yaw, pitch: createCamera().pitch, roll: 0};
       section = {...section, axis: -1};
     }
     if (renderer) {
@@ -378,7 +511,11 @@ export function createViewer3d(container, options = {}) {
   function clear() {
     loadToken++;
     mesh = null;
+    pickMode = null;
+    animation = null;
+    opacities.clear();
     selected = -1;
+    selectedObject = null;
     hovered = -1;
     renderer?.upload(null);
     overlayItems = [];
@@ -387,19 +524,22 @@ export function createViewer3d(container, options = {}) {
     renderer?.uploadOverlays(null);
     statusLeft.textContent = 'No element selected';
     statusRight.textContent = '';
+    updateToolbar();
     frame.setState(renderer ? 'empty' : 'error', renderer ? '' : 'WebGL is unavailable in this browser.');
     invalidate();
   }
 
   /** Replace display-only primitives in model coordinates, without native references. */
-  function setOverlays(items, {selected: identity = null, fit: refit = false} = {}) {
+  function setOverlays(items, {selected: identity = overlays.ids[overlaySelected], fit: refit = false} = {}) {
     const hadContent = hasContent();
-    const prepared = prepareOverlays(items, mesh?.elements.length ? mesh : null);
+    const prepared = prepareOverlays(items, mesh?.elements.length ? mesh : null, opacities);
+    for (const id of opacities.keys()) if (!prepared.boxes.has(id)) opacities.delete(id);
     const changedFrame = prepared.frame.radius !== overlays.frame.radius
       || prepared.frame.centre.some((n, i) => n !== overlays.frame.centre[i]);
     overlayItems = structuredClone(items);
     overlays = prepared;
     overlaySelected = overlays.ids.indexOf(identity);
+    if (pickMode === 'box' && !overlays.boxes.size) pickMode = null;
     renderer?.uploadOverlays(overlays);
     if (!mesh?.elements.length) {
       if (changedFrame || !hadContent) { section = {...section, axis: -1}; needsFit = true; animation = null; }
@@ -464,6 +604,7 @@ export function createViewer3d(container, options = {}) {
     setOverlays,
     getSection: () => ({...section, position: sectionPosition(hasContent() ? {...coordinateFrame(), bounds: fitBounds()} : null, section)}),
     select,
+    selectObject,
     getSelection: () => (mesh?.elements[selected] ? reference(mesh.elements[selected], null, 'selection') : null),
     setTheme,
     getCamera: () => ({...camera}),

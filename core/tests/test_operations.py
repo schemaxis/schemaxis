@@ -83,6 +83,15 @@ class Declarations(unittest.TestCase):
                     for path in definition.get(effect, []):
                         self.text(path)
 
+    @mock.patch('schemaxis_core.adaptors.metadata.entry_points')
+    def test_manifest_packages_do_not_shadow_adaptor_classes(self, entries):
+        package = mock.Mock(value='example_manifest')
+        scheduler = mock.Mock(value='example:Example')
+        scheduler.load.return_value = Example
+        entries.return_value = [package, scheduler]
+        self.assertIsInstance(installed()[Example.version], Example)
+        package.load.assert_not_called()
+
     @mock.patch('schemaxis_core.adaptors.metadata.entry_points', return_value=[])
     @mock.patch.dict('schemaxis_core.adaptors._registered', clear=True)
     def test_discovery_without_native_applications(self, entries):

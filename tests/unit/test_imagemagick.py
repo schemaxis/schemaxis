@@ -115,7 +115,8 @@ class ImageMagickContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for label,runtime,expected_stages in [('runtime','Version: ImageMagick 6.9.0 Q16 ',['version']),('policy','Version: ImageMagick 7.1.2-34 Q16-HDRI x86_64',['version','policy'])]:
                 stages=[]
-                def fake(command,directory,stage,timeout):
+                def fake(command,directory,stage,timeout,*,isolated):
+                    self.assertTrue(isolated)
                     stages.append(stage);(directory/(stage+'.stdout')).write_text(runtime if stage=='version' else 'Path: [built-in]\n  Policy: Undefined\n    rights: None\n')
                 with patch.object(adaptor,'execute',side_effect=fake):
                     self.fault(lambda:adaptor.run(d,Path(tmp)/label,executable=sys.executable),'VERIFICATION_FAILED')

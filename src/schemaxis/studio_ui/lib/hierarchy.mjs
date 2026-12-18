@@ -45,7 +45,23 @@ export function installHierarchyControls(root) {
   observer.observe(root, {childList: true, subtree: true});
   return () => observer.disconnect();
 }
+/** Keep wide unions searchable without building a control for each property of every operation. */
+function alternatives(values, label, depth) {
+  const rows = values.map((choice, index) => {
+    const properties = choice?.if?.properties ?? choice?.properties;
+    const tag = properties?.filter ?? properties?.writer;
+    const name = tag?.const ?? tag?.anyOf?.find(item => typeof item?.const === 'string')?.const ?? choice?.title;
+    return h('details', {class: 'schema-alternative'},
+      h('summary', {}, name ? `${index} · ${name}` : String(index)),
+      h('pre', {class: 'schema-leaf mono'}, JSON.stringify(choice, null, 2)));
+  });
+  return h('details', {open: depth === 0}, h('summary', {}, label), rows);
+}
+
 export function schemaTree(value, label = 'Schema', depth = 0) {
+  if (Array.isArray(value) && value.length > 64 && ['oneOf', 'anyOf', 'allOf'].includes(label)) {
+    return alternatives(value, label, depth);
+  }
   if (value && typeof value === 'object' && depth < 10) return h('details', {open: depth === 0},
     h('summary', {}, label), Object.entries(value).map(([key, child]) => schemaTree(child, key, depth + 1)));
   return h('div', {class: 'schema-leaf mono'}, `${label}: ${JSON.stringify(value)}`);

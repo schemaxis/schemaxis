@@ -38,9 +38,39 @@ test('complete Add form configures optional fields, placeholders, targets, cance
     await session.wait('document.querySelector("[data-add=sources]")', 'Add toolbar');
     const source = () => session.evaluate('window.studio.windows.active().window.editor.getValue()');
     const initial = await source();
+    for (const group of ['all','inputs']) {
+      await session.clickSelector(`[data-add="${group}"]`);
+      const ordered = await session.evaluate(`(() => {
+        const list = document.querySelector('.library-popover .library-grid');
+        while (list.querySelector(':scope > button')) list.querySelector(':scope > button').click();
+        const titles = [...list.querySelectorAll('[data-library] strong')].map(el => el.textContent);
+        const compare = new Intl.Collator(undefined,{sensitivity:'base',numeric:true}).compare;
+        return titles.length > 60 && titles.every((title,i) => !i || compare(titles[i-1],title) <= 0);
+      })()`);
+      assert.ok(ordered, group + ' globally ordered across pages');
+      await session.key('Escape');
+    }
+    await session.clickSelector('[data-add="sources"]');
+    await field(session, 'Search Add Source', 'sphere');
+    await session.evaluate(`document.querySelector('[data-library="operation:sphere"]').nextElementSibling.click()`);
+    await session.key('Escape');
+    await session.clickSelector('[data-add="all"]');
+    await session.evaluate(`window.catalogueView = value => {
+      const view = document.querySelector('[aria-label="Catalogue view"]');
+      view.value = value; view.dispatchEvent(new Event('change',{bubbles:true}));
+    }; catalogueView('favourites')`);
+    assert.deepEqual(await session.evaluate(`[...document.querySelectorAll('.library-popover [data-library]')].map(b=>b.dataset.library)`), ['operation:sphere']);
+    await session.evaluate(`document.querySelector('.library-popover .library-favourite').click()`);
+    assert.match(await session.evaluate(`document.querySelector('.library-popover').textContent`), /Star an item/);
+    await session.key('Escape');
+
     await operation(session, 'sources', 'sphere');
     await button(session, '.dialog-footer', 'Cancel');
     assert.equal(await source(), initial);
+    await session.clickSelector('[data-add="sources"]');
+    await session.evaluate("catalogueView('recent')");
+    assert.match(await session.evaluate("document.querySelector('.library-popover').textContent"), /No recently added/);
+    await session.key('Escape');
     await operation(session, 'sources', 'sphere');
     await field(session, 'sphere.id', 'ball');
     await clickField(session, 'Include sphere.options');
@@ -52,6 +82,10 @@ test('complete Add form configures optional fields, placeholders, targets, cance
     await button(session, '.dialog-footer', 'Add operation');
     await session.wait('JSON.parse(window.studio.windows.active().window.editor.getValue()).nodes.length===2', 'insertion');
     assert.equal(JSON.parse(await source()).nodes[1].options.radius, 2);
+    await session.clickSelector('[data-add="all"]');
+    await session.evaluate("catalogueView('recent')");
+    assert.deepEqual(await session.evaluate(`[...document.querySelectorAll('.library-popover [data-library]')].map(b=>b.dataset.library)`), ['operation:sphere']);
+    await session.key('Escape');
     await operation(session, 'filters', 'pvClip');
     await session.evaluate(`document.querySelector('.operation-form > details').open=true`);
     await session.evaluate(`document.querySelector('.operation-reference').parentElement.open=true`);

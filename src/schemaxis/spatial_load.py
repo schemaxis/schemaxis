@@ -17,6 +17,7 @@ from . import expressions
 from .errors import fail
 from .expressions import SECTIONS, pointer
 from .context import compile_objects
+from .pipeline import markers
 from .spatial_actions import Draft, Expression, Visit, fault_of, records
 
 SWEEP_NODE = re.compile(r'^sweep:/nodes/([0-9]+)/')
@@ -54,9 +55,15 @@ class Closure:
         path = pointer(pointer(pointer('', 'nodes'), self.index[node]), 'options')
         return self.scope.profile(self.by_id[node].get('options', {}), path)
 
-    def upstream(self, roots):
+    def upstream(self, roots, *, include_time_source=True):
         """Roots and everything they read, or the fault that stops them being planned."""
         found, pending = [], list(roots)
+        times = self.lifted.get('times')
+        if include_time_source and isinstance(times, dict):
+            source = times.get('source')
+            if not isinstance(source, str) or source not in self.by_id:
+                fail('INVALID_TIME_SOURCE', 'time selection requires a named source node', '$.times.source')
+            pending.append(source)
         while pending:
             node = pending.pop()
             if node in found:
@@ -74,13 +81,31 @@ class Closure:
     def document(self, nodes, envelope):
         """A document holding only these nodes and the entries their options read."""
         source = self.lifted
-        result = {key: copy.deepcopy(source[key]) for key in ('version', 'sweeps', 'times', 'maxStates') if key in source}
+        result = {key: copy.deepcopy(source[key]) for key in ('version', 'times', 'maxStates') if key in source}
         result['nodes'] = [copy.deepcopy(self.by_id[node]) for node in nodes]
         needed, carried = set(), set()
-        for node in nodes:
-            entries = self.profile(node).entries
-            needed.update(item[1:] for item in entries if item[0] == 'document')
-            carried.update(item[1:] for item in entries if item[0] == 'workflow')
+        profiles = [self.profile(node) for node in nodes]
+        for profile in profiles:
+            needed.update(item[1:] for item in profile.entries if item[0] == 'document')
+            carried.update(item[1:] for item in profile.entries if item[0] == 'workflow')
+        sweeps = source.get('sweeps')
+        if isinstance(sweeps, list):
+            uses = set().union(*(profile.axes for profile in profiles))
+            selected = [(i, axis) for i, axis in enumerate(sweeps)
+                        if isinstance(axis, dict) and axis.get('name') in uses]
+            for i, axis in selected:
+                entries = self.scope.profile(axis, f'/sweeps/{i}').entries
+                needed.update(item[1:] for item in entries if item[0] == 'document')
+                carried.update(item[1:] for item in entries if item[0] == 'workflow')
+            inputs = [result, [self.scope.sections[section][key] for section, key in needed],
+                      [axis for _, axis in selected]]
+            # Pointers can depend on the authored indices independently of named sweep bindings.
+            if any('$document' in marker and self.scope.reference(marker) is None for marker in markers(inputs)):
+                result['sweeps'] = copy.deepcopy(sweeps)
+            elif selected:
+                result['sweeps'] = [copy.deepcopy(axis) for _, axis in selected]
+        elif 'sweeps' in source:
+            result['sweeps'] = copy.deepcopy(sweeps)
         for section, key in sorted(needed):
             result.setdefault(section, {})[key] = copy.deepcopy(self.scope.sections[section][key])
         for section, key in sorted(carried):
@@ -210,6 +235,21 @@ def execute_native(document, roots, state, directory):
     atomic_json(Path(directory) / 'extents.json', {'extents': collect(master, backend, roots, state)})
 
 
+def resolve_case_times(document, extents, locations, timeout, directory, retained_times=None):
+    """Lower a named selector with the adaptor's inspection or the matched resident plan."""
+    if not isinstance(document.get('times'), dict) or 'selectTimes' not in extents:
+        return document
+    if retained_times is None:
+        from .adaptors import registry
+        retained_times = registry.binding(extents['selectTimes'])(document, locations, timeout, directory)
+    return {**document, 'times': retained_times}
+
+
+def measured_extents(items, case_time):
+    """Record the time the application actually selected for these observations."""
+    return items if case_time is None else [{**item, 'caseTime': case_time} for item in items]
+
+
 def native_extents(document, roots, state, locations, timeout, directory):
     """Plan on the host, then run the load in the adaptor's application."""
     from .adaptors import registry
@@ -217,10 +257,13 @@ def native_extents(document, roots, state, locations, timeout, directory):
     from .configuration import locations as configured_locations
     from .dispatch import SubprocessRunner
     provider = registry.resolve(document)[0]
-    setup = registry.binding(registry.metadata(provider)['extents']['setup'])
-    master, interpreter, arguments = setup(document, configured_locations(locations or {}))
-    visit_of(master, master.select(roots), state)
+    extents = registry.metadata(provider)['extents']
+    setup = registry.binding(extents['setup'])
+    locations = configured_locations(locations or {})
     directory = Path(directory).absolute()
+    resolved = resolve_case_times(document, extents, locations, timeout, directory)
+    master, interpreter, arguments = setup(resolved, locations)
+    visit = visit_of(master, master.select(roots), state)
     directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / 'authored.json', document)
     (directory / 'runtime.zip').write_bytes(runtime_archive())
@@ -231,7 +274,8 @@ def native_extents(document, roots, state, locations, timeout, directory):
                     f'execute_native(json.loads({json.dumps(lowered)!r}), json.loads({json.dumps(roots)!r}), '
                     f'json.loads({json.dumps(state)!r}), {str(directory)!r})\n')
     atomic_json(directory / 'submission.json', report.to_dict())
-    return json.loads((directory / 'extents.json').read_text())['extents']
+    items = json.loads((directory / 'extents.json').read_text())['extents']
+    return measured_extents(items, visit['time'] if resolved is not document else None)
 
 
 def spatial_load(request, *, locations=None, timeout=300, directory=None, load=None):

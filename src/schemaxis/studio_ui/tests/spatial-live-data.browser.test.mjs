@@ -90,6 +90,78 @@ test('Workbench Live Data opens a checklist even with one source', {timeout:9000
  }finally{await s.close();}
 });
 
+test('Live Data All leaves out nodes with unfilled required values', {timeout:90000}, async()=>{
+  const s=await launch({provider:'paraview'});
+  try {
+    await s.wait('window.studio?.store.get().server','Studio');
+    await s.evaluate(`(async()=>{
+      const {openLiveData}=await import('/windows/spatial/live-data.mjs');
+      const root={version:'schemaxis/1',nodes:[
+        {id:'mesh',filter:'wavelet'},
+        {id:'line',filter:'line',options:{start:{$fill:'start',type:'vector3',label:'Point 1 (start)'},end:[0,0,1]}},
+      ]};
+      void openLiveData(studio,{root});
+    })()`);
+    await s.wait(`document.querySelector('[aria-label="Load line"]')?.disabled`,'unfinished line unavailable');
+    await click(s,'All');
+    assert.equal(await s.evaluate(`document.querySelector('[aria-label="Load mesh"]').checked`),true);
+    assert.equal(await s.evaluate(`document.querySelector('[aria-label="Load line"]').checked`),false);
+    assert.match(await s.evaluate(`document.querySelector('.live-data-nodes').textContent`),/Fill Point 1 \(start\)/);
+    await click(s,'Close');
+    assert.deepEqual(s.exceptions,[]); assert.deepEqual(s.consoleErrors,[]);
+  } finally { await s.close(); }
+});
+
+test('Variables and the value picker show live swept line endpoints after reopening', {
+  timeout:120000, skip:!process.env.SCHEMAXIS_PARAVIEW_ROOTS,
+}, async()=>{
+  const s=await launch({provider:'paraview'});
+  try {
+    await s.wait('window.studio?.store.get().server','Studio');
+    await s.evaluate(`studio.api.post('/api/setup',{action:'configure',provider:'paraview',role:'admin',location:${JSON.stringify(process.env.SCHEMAXIS_PARAVIEW_ROOTS?.split(':')[0])}})`);
+    await s.evaluate(`(async()=>{
+      const {manageVariables, chooseValue}=await import('/windows/variables/panel.mjs');
+      window.doc={version:'schemaxis/1',nodes:[{id:'mesh',filter:'wavelet'},{id:'lineResult',filter:'line',options:{
+        start:{$fill:'p1',type:'vector3',required:true}, end:{$fill:'p2',type:'vector3',required:true},
+      }}]};
+      const started=await studio.api.post('/api/spatial',{action:'live_data_load',input:doc,nodes:['mesh']});
+      const done=await studio.api.waitForJob(started.job);
+      if(done.status!=='succeeded')throw Error(JSON.stringify(done));
+      doc.sweeps=[{name:'unrelated',series:{start:0,end:2,count:3}}];
+      doc.definitions={
+        modelAndWake:{$expr:'extents(mesh)'},
+        lowerLeft:[{$expr:'modelAndWake.min.x'}, {$expr:'modelAndWake.min.y'}, {$expr:'modelAndWake.min.z'}],
+        lowerRight:[{$document:'/definitions/lowerLeft/0'}, {$expr:'modelAndWake.max.y'}, {$document:'/definitions/lowerLeft/2'}],
+        bottomSweep:{$expr:"sweep(lowerLeft, lowerRight,3,'frontLine')"},
+        topSweep:{$expr:"sweep(vector(modelAndWake.min.x,modelAndWake.min.y,modelAndWake.max.z),vector(modelAndWake.min.x,modelAndWake.max.y,modelAndWake.max.z),3,'frontLine')"},
+      };
+      window.openManager=()=>manageVariables(studio,{root:doc,commit:value=>{window.doc=value;}});
+      window.pick=pointer=>chooseValue(studio,{root:doc,pointer}).then(result=>{if(result)window.doc=result.document;});
+      void openManager();
+    })()`);
+    const bottom='[data-pointer="/definitions/bottomSweep"]', top='[data-pointer="/definitions/topSweep"]';
+    await s.wait(`document.querySelector('code${bottom}')?.textContent==='[-10,-10,-10]'`,'live endpoint value');
+    await s.clickSelector('[aria-label="Edit modelAndWake"]');
+    await s.wait(`document.querySelector('[aria-label="Variable name"]')`,'edit bounding box name');
+    await field(s,'Variable name','front');
+    await click(s,'Apply value');
+    await s.wait(`document.querySelector('code[data-pointer="/definitions/front"]')`,'renamed bounding box');
+    await click(s,'Apply changes');
+    await s.wait("doc.definitions.lowerLeft[0].$expr.includes('definitions.`front`')",'checked expression references renamed');
+    await s.evaluate(`void pick('/nodes/1/options/start')`);
+    await s.wait(`document.querySelector('button${bottom}:enabled')?.textContent.includes('[-10,-10,-10]')`,'bind live bottom endpoint');
+    await s.clickSelector('button'+bottom);
+    await click(s,'Use value');
+    await s.wait(`doc.nodes[1].options.start.$document==='/definitions/bottomSweep'`,'bottom endpoint bound');
+    await s.evaluate(`void pick('/nodes/1/options/end')`);
+    await s.wait(`document.querySelector('button${top}:enabled')?.textContent.includes('[-10,-10,10]')`,'bind live top endpoint');
+    await s.clickSelector('button'+top);
+    await click(s,'Use value');
+    await s.wait(`doc.nodes[1].options.end.$document==='/definitions/topSweep'`,'top endpoint bound');
+    assert.deepEqual(s.exceptions,[]);assert.deepEqual(s.consoleErrors,[]);
+  } finally { await s.close(); }
+});
+
 test('Spatial auto-resolves derived volumes from resident sources, with manual refresh preference', {timeout:120000,skip:!process.env.SCHEMAXIS_PARAVIEW_ROOTS},async()=>{
  const s=await launch({provider:'paraview'});
  try{

@@ -25,7 +25,7 @@ def interrupt(process):
                 process.kill()
 
 
-def channels(read, write, inside):
+def channels(read, write, inside, environment=None):
     """Pass only the two ends used by the child, as descriptors or Windows handles."""
     if os.name == 'nt':
         import msvcrt
@@ -37,7 +37,7 @@ def channels(read, write, inside):
         options = {'startupinfo': info}
     else:
         options = {'pass_fds': (read, write)}
-    return dict(options, env={**os.environ, 'SCHEMAXIS_WORKER': f'{read},{write},{inside}'})
+    return dict(options, env={**os.environ, **(environment or {}), 'SCHEMAXIS_WORKER': f'{read},{write},{inside}'})
 
 
 class WorkerFailure(Exception):
@@ -47,7 +47,7 @@ class WorkerFailure(Exception):
 class Worker:
     """Start one application. For interruptible startup, register it before calling ready()."""
 
-    def __init__(self, argv, inside, log, *, interruptible=False):
+    def __init__(self, argv, inside, log, *, interruptible=False, environment=None):
         self._began = time.monotonic()
         self._interruptible = interruptible
         self.name = os.path.basename(argv[0])
@@ -56,7 +56,7 @@ class Worker:
         self.log = open(log, 'ab')
         down, up = os.pipe(), os.pipe()
         try:
-            self.process = subprocess.Popen([*argv, LOOP], **channels(down[0], up[1], inside),
+            self.process = subprocess.Popen([*argv, LOOP], **channels(down[0], up[1], inside, environment),
                                             stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log,
                                             start_new_session=True)
         except OSError as problem:

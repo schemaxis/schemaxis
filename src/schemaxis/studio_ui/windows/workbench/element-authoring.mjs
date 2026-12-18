@@ -3,81 +3,34 @@
 import {atPointer, replacing} from '../../editor/fill-data.mjs';
 import {identityPool} from './authoring-defaults.mjs';
 
-export const savedNameHelp = 'A saved Name cannot be changed in Settings because other items may refer to it.';
-
-export function instanceNames(documentValue, collection = '/nodes') {
-  return collection === '/nodes' ? identityPool(documentValue)
-    : new Set((atPointer(documentValue, collection) || []).map(item => item?.id));
-}
-
 export function suggestedName(item, value, used = new Set()) {
   const policy = item.authoring?.naming;
   if (!policy) return null;
-  const fields = policy.path ? [policy] : item.authoring.instanceFields;
-  const fragments = [];
-  for (const field of fields || []) {
-    if (field.style === 'omit') continue;
-    const raw = atPointer(value, field.path);
-    if (raw === undefined && !policy.path) continue;
-    if (field.style === 'count') {
-      if (Array.isArray(raw) && raw.length) fragments.push(String(raw.length));
-      continue;
-    }
-    const values = Array.isArray(raw) ? raw : [raw];
-    const entries = field.nameField ? values.flatMap(value => value?.[field.nameField]) : values;
-    for (const entry of entries) {
-      if (entry === undefined && field.nameField) continue;
-      if (field.path.startsWith('/inputs/') && typeof entry?.node === 'string' && Number.isSafeInteger(entry.port)) {
-        fragments.push(`${entry.node}_p${entry.port}`);
-        continue;
-      }
-      const kinds = policy.path ? ['string'] : ['string', 'number', 'boolean'];
-      if (!kinds.includes(typeof entry) || !String(entry).trim()) return null;
-      const text = String(entry);
-      fragments.push(field.style === 'lastSegment' ? text.split('/').filter(Boolean).at(-1) : text);
-    }
-  }
-  if (!fragments.some(Boolean)) return null;
-  const limit = item.maxNameLength || 100;
+  const raw = atPointer(value, policy.path);
+  const entries = Array.isArray(raw) ? raw : [raw];
+  if (!entries.length || entries.some(entry => typeof entry !== 'string' || !entry.trim())) return null;
+  const fragments = entries.map(entry => policy.style === 'lastSegment' ? entry.split('/').filter(Boolean).at(-1) : entry);
   let base = [policy.prefix || item.operation, ...fragments].filter(Boolean).join('_')
-    .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/_+$/, '');
+    .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/_+$/, '').slice(0, 100);
   if (!base) return null;
-  if (['lowercase', 'underscore'].includes(item.authoring.identityStyle)) base = base.replace(/[-_]+/g, '_');
-  if (item.authoring.identityStyle === 'lowercase') base = base.toLowerCase();
   if (!/^[A-Za-z]/.test(base)) base = 'item_' + base;
-  let name = base.slice(0, limit), suffix = 2;
-  while (used.has(name)) {
-    const ending = '_' + suffix++;
-    if (ending.length >= limit) return null;
-    name = base.slice(0, limit - ending.length) + ending;
-  }
+  let name = base, suffix = 2;
+  while (used.has(name)) name = `${base}_${suffix++}`;
   return name;
 }
 
 export function rowValue(base, path, selection, name) {
-  const value = replacing(structuredClone(base), path, structuredClone(selection));
-  return name === undefined ? value : {...value, id: name};
+  return {...replacing(structuredClone(base), path, structuredClone(selection)), id: name};
 }
 
 /** Preserve the selected node's identity and every reference to it. New rows append in order. */
-export function applyRows(documentValue, rows, existing = null, existingGroup = null, identityStyle, collection = '/nodes') {
+export function applyRows(documentValue, rows, existing = null, existingGroup = null) {
   if (!rows.length) throw Error('Add at least one row.');
   const originals = existingGroup || (existing ? [existing] : []);
-  const used = instanceNames(documentValue, collection);
+  const used = identityPool(documentValue);
   originals.forEach(member => used.delete(member.value.id));
   for (const row of rows) {
-    if (identityStyle === 'label') {
-      if (typeof row.id !== 'string' || !row.id.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(row.id))
-        throw Error('Enter a nonempty Name without control characters.');
-    } else if (identityStyle === 'lowercase') {
-      if (typeof row.id !== 'string' || !/^[a-z][a-z0-9_]*$/.test(row.id))
-        throw Error('Each Name must start with a lowercase letter and use lowercase letters, digits, or _.');
-    } else if (identityStyle === 'underscore') {
-      if (typeof row.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(row.id))
-        throw Error('Each Name must start with a letter and contain only letters, digits, or _.');
-    } else if (typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(row.id)) {
-      throw Error('Each Name must start with a letter or digit and contain letters, digits, _ or -.');
-    }
+    if (typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(row.id)) throw Error('Each Name must start with a letter or digit and contain letters, digits, _ or -.');
     if (used.has(row.id)) throw Error(`Name ${row.id} is already in use. Choose another Name.`);
     used.add(row.id);
   }
@@ -85,7 +38,8 @@ export function applyRows(documentValue, rows, existing = null, existingGroup = 
     throw Error('The original Names must stay unchanged to preserve their references.');
   let next = structuredClone(documentValue);
   originals.forEach((member, index) => { next = replacing(next, member.pointer, rows[index]); });
-  return replacing(next, collection, [...(atPointer(next, collection) || []), ...rows.slice(originals.length)]);
+  next.nodes = [...(next.nodes || []), ...rows.slice(originals.length)];
+  return next;
 }
 
 const canonical = value => JSON.stringify(value, function (key, child) {
@@ -114,15 +68,13 @@ export function splitMasterRows(rows, source, path) {
   const starter = replaceStarter ? rows[0] : null;
   const retained = replaceStarter ? [] : rows.slice();
   const same = value => canonical({...value, id: null});
-  if (new Set(entries).size !== entries.length)
-    throw Error('The batch selection contains repeated items. Select each item once.');
-  for (const entry of entries) {
+  let skipped = 0;
+  for (const entry of [...new Set(entries)]) {
     const value = rowValue(source, path, [entry], source.id);
-    if (retained.some(row => same(row.value) === same(value)))
-      throw Error(`An instance already uses ${entry} with these settings. Remove it from the batch selection.`);
+    if (retained.some(row => same(row.value) === same(value))) { skipped++; continue; }
     const named = retained.length === 0 && starter?.named;
     if (named) value.id = starter.value.id;
     retained.push({value, selected: true, named: Boolean(named), expanded: false});
   }
-  return {rows: retained, replaced: Boolean(replaceStarter), added: retained.length - (replaceStarter ? 0 : rows.length)};
+  return {rows: retained, replaced: Boolean(replaceStarter), added: retained.length - (replaceStarter ? 0 : rows.length), skipped};
 }

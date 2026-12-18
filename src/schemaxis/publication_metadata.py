@@ -57,19 +57,19 @@ def _size(path, *, table=False):
 
 
 def _unit(value):
-    length = math.sqrt(sum(v*v for v in value))
+    length = math.sqrt(math.fsum(v*v for v in value))
     if not math.isfinite(length) or length == 0: raise ValueError('degenerate camera vector')
     return [v/length for v in value]
 
 
 def camera_mapping(camera, pixels, plane=None):
-    """Project ordered image edges onto a native slice or camera focal plane."""
+    """Project ordered image edges with the same summation in host and application Python."""
     position, focal = camera['position'], camera['focalPoint']
     forward = _unit([focal[i]-position[i] for i in range(3)])
     up = camera['up']
     right = _unit([forward[1]*up[2]-forward[2]*up[1], forward[2]*up[0]-forward[0]*up[2], forward[0]*up[1]-forward[1]*up[0]])
     up = [right[1]*forward[2]-right[2]*forward[1], right[2]*forward[0]-right[0]*forward[2], right[0]*forward[1]-right[1]*forward[0]]
-    distance = math.sqrt(sum((focal[i]-position[i])**2 for i in range(3)))
+    distance = math.sqrt(math.fsum((focal[i]-position[i])**2 for i in range(3)))
     height = camera.get('projectionScaleY', camera['scale']) if camera['parallel'] else distance*math.tan(math.radians(camera['viewAngle'])/2)
     width = height*pixels[0]/pixels[1]
     origin, normal = (plane['origin'], _unit(plane['normal'])) if plane else (focal, forward)
@@ -78,9 +78,9 @@ def camera_mapping(camera, pixels, plane=None):
         point = [focal[i]+x*width*right[i]+y*height*up[i] for i in range(3)]
         ray_origin = point if camera['parallel'] else position
         direction = forward if camera['parallel'] else [point[i]-position[i] for i in range(3)]
-        denominator = sum(direction[i]*normal[i] for i in range(3))
+        denominator = math.fsum(direction[i]*normal[i] for i in range(3))
         if abs(denominator) < 1e-12: raise ValueError('image edge ray is parallel to slice plane')
-        parameter = sum((origin[i]-ray_origin[i])*normal[i] for i in range(3))/denominator
+        parameter = math.fsum((origin[i]-ray_origin[i])*normal[i] for i in range(3))/denominator
         if not camera['parallel'] and parameter <= 0: raise ValueError('slice plane lies behind image camera')
         corners.append([ray_origin[i]+parameter*direction[i] for i in range(3)])
     return {'state': 'known', 'frame': 'native-world', 'units': 'unknown',

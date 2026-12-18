@@ -52,12 +52,6 @@ or the workflow embedded in `schemaxis.workflow-design/1` and `/2`. The pointer
 selects the exact operation scope. Equal names in peer operation documents,
 settings keys, native calculator text, filenames and block selectors stay intact.
 
-Calc's `schemaxis.calc/1` route declares its single table node as a zero-input
-source (see [Calc](calc.md#renaming-the-table-node)). A preview changes only that
-`id` for all four source operations and declares no further references. Column
-labels, CSV paths, cells, requirement names and generated sheet names stay literal.
-Its nested typed-column and requirement names are not identities of this policy.
-
 The transaction follows declared scalar/list input ports and node/port objects,
 `$object` references, explicit inline consumers, `times.source`, scene visible
 and appearance map keys, geometry lists, measurement/export node references and
@@ -76,11 +70,7 @@ are checked before and after the preview in the host tests.
 Unfilled options, scalar-reference or reference-list `$fill` placeholders and
 unrelated semantic expression errors remain authored. Graph discriminators and
 input containers must be literal and declared; unresolved slots in those positions
-refuse at their authored locations. A zero-input source node with any property its
-closed schema variant does not declare, including an `inputs` container, refuses at
-that property. A `$observe`, `$sample` or `$object` marker that the route's policy
-does not declare refuses in the selected scope when its value is the old name, the
-new name or not a literal string. Invalid expression syntax anywhere in the
+refuse at their authored locations. Invalid expression syntax anywhere in the
 input, including peer metadata, refuses the preview. Invalid `$document` operation
 qualifiers, scope qualifiers or extra keys also refuse, even in peer metadata;
 fault locations include the full workflow/design input address.
@@ -401,6 +391,26 @@ explicit close retain their intentional cleanup behavior. Legacy
 `data-load` keeps its documented release policy; supplied client factories must
 explicitly implement preserving request ownership to serve existing residents.
 
+## Continuity barriers
+
+Each checked rename publishes an identity history edge with a `barrier` flag.
+When recovery finds that the rename's admitted policy authority changed or was
+removed, it moves the original proof into a history-only field, sets the barrier
+and installs that change before the session answers any request. Source,
+revisions, vertex identities and stored batch registries are unchanged. Native
+code, Undo and Redo never use the archived proof, so the rename gives no native
+credit. Returning to the former policy does not clear the barrier; under an
+unchanged authority the archived proof is still fully verified, and a failed
+verification refuses recovery.
+
+Batch registries are retained as an intent archive. A batch of the renamed scope
+created before the barrier is reported `unavailable` (`authorityChanged`) at any
+vertex past the barrier, including members added later; its members cannot be
+referenced or extended. Batches of other scopes, and fresh batches created after
+the barrier with new identities, remain available. Undo before the barrier makes
+the earlier batch available again from its own creation path; Redo across it
+makes it unavailable again.
+
 ## Boundaries requiring further support
 
 - Only one ordinary graph identity is renamed per call. Inline/generated targets,
@@ -452,28 +462,6 @@ of being discarded. Known explanatory annotations (`title`, `description`,
 explicit contract extension; merely finding an `id` or `nodes` key grants support
 only when an admitted descriptor declares it.
 
-Identity name patterns are checked with JSON Schema search semantics. A pattern
-that must cover the whole name ends with the lookahead `(?![\s\S])`,
-which Python and ECMA-262 (Studio) both read as the true end of the string.
-A final `$` is not enough: in Python it also matches before a final line break.
-
-`graph.inputs` is normally the literal input-container property, which every
-identity variant must declare even for operations with zero ports. The explicit
-spelling `"inputs": null` declares zero-input source nodes without a container. It
-is admitted only when all of the following hold; otherwise admission refuses with
-`INVALID_REFERENCE_POLICY` at the descriptor's `graph`:
-
-- the route is non-graph (its `graph` flag is `false` or omitted), so the framework
-  never expands node inputs;
-- every ordinary declaration explicitly declares `inputs: {}`, and the adaptor
-  declares no writer operations;
-- every identity variant is a `type: "object"` schema with
-  `additionalProperties: false`, and none declares the framework's `inputs` property.
-
-The admitted projection then records each operation's closed property names. Any
-other value for `inputs`, including an omitted key, an empty string, `false` or an
-object, is refused. Graph routes and existing string spellings are unchanged.
-
 Reference records declare an `identity`, typed selector `path` and `shape`:
 `scalar`, `list`, `keys`, or `writer-resources`. Selector segments are literal
 property names or `{"each":"array"}` / `{"each":"map"}`. Writer-resource
@@ -518,15 +506,3 @@ references stay in adaptor data. Other adaptors do not inherit the ParaView
 policy. The authoring inventory fingerprints admitted data, exact binding and
 per-operation port projection; hook presence alone does not earn implementation,
 review or native qualification credit.
-
-### Shotcut asset names
-
-The host preview accepts a pointer such as
-`/nodes/0/options/assets/0/name` in a Shotcut timeline document. It checks the
-current input digest, validates the destination name and updates each matching
-`clips[].asset` in that same timeline. Clip order, frame ranges, resource paths
-and the timeline publication ID are preserved. Other workflow operations retain
-their own asset namespaces.
-
-The preview returns an owner-local change record and a candidate document.
-Studio Apply, durable undo and native continuity for these changes remain pending.

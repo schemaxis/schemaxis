@@ -2,13 +2,10 @@
 """Closed, host-safe identity/reference declarations, owned by exact routes.
 
 A policy declares semantic identities, not arbitrary strings that happen to look
-like names. The initial interpreter supports array-member graph identities,
-including closed zero-input source nodes of non-graph routes; other collection
-forms need an explicit contract extension before admission.
+like names. The initial interpreter supports array-member graph identities;
+other collection forms need an explicit contract extension before admission.
 """
 import copy
-import json
-import math
 import re
 from collections import OrderedDict
 from threading import RLock
@@ -18,7 +15,6 @@ from functools import wraps
 from .errors import fail
 
 VERSION = 'schemaxis.authoring-references/1'
-LOCAL_VERSION = 'schemaxis.authoring-references/2'
 ARRAY = {'each': 'array'}
 MAP = {'each': 'map'}
 NAME_KEYS = {'type', 'pattern', 'enum', 'minLength', 'maxLength'}
@@ -34,46 +30,6 @@ _cache_lock = RLock()
 _CACHE_ENTRIES = 8
 _CACHE_BYTES = 4 * 1024 * 1024
 _request = ContextVar('authoring_policy_snapshot', default=None)
-_local_admission = ContextVar('local_identity_admission', default=None)
-_AUTHORITY_BYTES = 4 * 1024 * 1024
-_SCHEMA_ADDRESS_BYTES = 1024 * 1024
-
-
-class _LocalAdmission:
-    def __init__(self):
-        self.work = 100000
-        self.address_bytes = _SCHEMA_ADDRESS_BYTES
-
-    def visit(self, depth, location):
-        self.work -= 1
-        if self.work < 0 or depth > 64:
-            invalid('Local identity schema traversal exceeds its work or depth limit', location)
-
-    def address(self, path, location):
-        for token in path:
-            # Canonical JSON escapes ASCII controls, quotes and non-ASCII.
-            self.address_bytes -= 1
-            for char in token:
-                code = ord(char)
-                self.address_bytes -= (2 if char in '\b\f\n\r\t"\\' else 12 if code > 65535
-                                       else 6 if code < 32 or code >= 127 else 1)
-                if self.address_bytes < 0:
-                    invalid('Local identity schema addresses exceed their byte limit', location)
-        return '/' + '/'.join(path) if path else ''
-
-
-def _local_ref(root, reference, location, *, boolean=False):
-    if (not isinstance(reference, str) or not reference.startswith('#/') or '%' in reference
-            or reference.count('/') > 64 or re.search(r'~(?![01])', reference)):
-        invalid('Use a bounded local schema reference with valid pointer escapes', location)
-    at = tuple(reference[2:].split('/'))
-    target = root
-    for token in at:
-        key = token.replace('~1', '/').replace('~0', '~')
-        target = target.get(key) if isinstance(target, dict) else None
-    if not (isinstance(target, dict) or boolean and isinstance(target, bool)):
-        invalid('Local schema reference does not address a supported schema', location)
-    return target, at
 
 
 def policy_request(function=None, *, fresh=False):
@@ -141,20 +97,11 @@ def accepts_name(value, schema):
             ('enum' not in schema or value in schema['enum']))
 
 
-def schema_nodes(root, path, *, identity_location=None, identity_value=False, start=None,
-                 locations=False, start_path=(), local_shape=False):
+def schema_nodes(root, path, *, identity_location=None, identity_value=False, start=None):
     """Follow typed selectors through literal schema alternatives and local refs."""
-    admission = _local_admission.get()
-
-    def visit(node, remaining, seen, at, depth=0):
-        if admission is not None:
-            admission.visit(depth, identity_location)
+    def visit(node, remaining, seen):
         if not isinstance(node, dict):
-            if local_shape:
-                invalid('Local selectors must traverse explicit schema objects', identity_location)
             return []
-        if admission is not None and 'properties' in node and not isinstance(node['properties'], dict):
-            invalid('Schema properties must be an object', identity_location)
         if identity_location:
             if 'oneOf' in node and 'anyOf' in node or identity_value and not remaining and ('oneOf' in node or 'anyOf' in node):
                 invalid('Composed identity constraints require an explicit supported contract', identity_location)
@@ -168,37 +115,23 @@ def schema_nodes(root, path, *, identity_location=None, identity_value=False, st
             if set(node) - allowed:
                 invalid('Unsupported identity schema constraints: ' + ', '.join(sorted(set(node) - allowed)), identity_location)
         reference = node.get('$ref')
-        if admission is not None and '$ref' in node:
-            target, ref_path = _local_ref(root, reference, identity_location)
-            if reference in seen:
-                invalid('Local identity schema references must be acyclic along the selector', identity_location)
-            return visit(target, remaining, seen | {reference}, ref_path, depth + 1)
         if reference:
             if not isinstance(reference, str) or not reference.startswith('#/') or reference in seen:
                 return []
             target = root
             for part in reference[2:].split('/'):
                 target = target.get(part.replace('~1', '/').replace('~0', '~'), {}) if isinstance(target, dict) else {}
-            return visit(target, remaining, seen | {reference}, tuple(reference[2:].split('/')))
+            return visit(target, remaining, seen | {reference})
         alternatives = node.get('oneOf', node.get('anyOf'))
-        if 'oneOf' in node or 'anyOf' in node:
-            if admission is not None and (not isinstance(alternatives, list) or not alternatives
-                                          or any(not isinstance(child, dict) for child in alternatives)):
-                invalid('Schema alternatives must be a nonempty array of objects', identity_location)
-            if alternatives is not None:
-                keyword = 'oneOf' if 'oneOf' in node else 'anyOf'
-                return [found for index, alternative in enumerate(alternatives)
-                        for found in visit(alternative, remaining, seen, at + (keyword, str(index)), depth + 1)]
+        if alternatives is not None:
+            return [found for alternative in alternatives for found in visit(alternative, remaining, seen)]
         if not remaining:
-            return [(node, admission.address(at, identity_location))] if locations else [node]
+            return [node]
         part, *rest = remaining
-        if local_shape and node.get('type') != ('array' if part == ARRAY else 'object'):
-            invalid('Local selectors require explicit array and object schemas', identity_location)
         child = (node.get('items') if part == ARRAY else node.get('additionalProperties') if part == MAP
                  else node.get('properties', {}).get(part))
-        suffix = ('items',) if part == ARRAY else ('additionalProperties',) if part == MAP else ('properties', part.replace('~', '~0').replace('/', '~1'))
-        return visit(child, rest, seen, at + suffix, depth + 1)
-    return visit(root if start is None else start, path, set(), start_path)
+        return visit(child, rest, seen)
+    return visit(root if start is None else start, path, set())
 
 
 def reference_names(root, schema, identity, location, *, multiple=False, port=False):
@@ -300,11 +233,8 @@ def marker_schemas(root, markers, identities):
             reference = node['$ref']
             if not isinstance(reference, str) or not reference.startswith('#/'):
                 invalid('Wildcard marker schemas require local references', location)
-            if _local_admission.get() is not None:
-                target, _ = _local_ref(root, reference, '$policy.markers', boolean=True)
-            else:
-                for part in reference[2:].split('/'):
-                    target = target.get(part.replace('~1', '/').replace('~0', '~')) if isinstance(target, dict) else None
+            for part in reference[2:].split('/'):
+                target = target.get(part.replace('~1', '/').replace('~0', '~')) if isinstance(target, dict) else None
             result = string_schemas(target, location, active | {key})
         elif 'anyOf' in node or 'oneOf' in node:
             word = 'anyOf' if 'anyOf' in node else 'oneOf'
@@ -398,11 +328,8 @@ def marker_schemas(root, markers, identities):
             target = root
             if not isinstance(reference, str) or not reference.startswith('#/'):
                 invalid('Marker schemas require inspectable local references', '$policy.markers')
-            if _local_admission.get() is not None:
-                target, _ = _local_ref(root, reference, '$policy.markers', boolean=True)
-            else:
-                for part in reference[2:].split('/'):
-                    target = target.get(part.replace('~1', '/').replace('~0', '~')) if isinstance(target, dict) else None
+            for part in reference[2:].split('/'):
+                target = target.get(part.replace('~1', '/').replace('~0', '~')) if isinstance(target, dict) else None
             if not isinstance(target, (dict, bool)):
                 invalid('Marker schema reference does not exist', '$policy.markers')
             pending.append((target, (), key))
@@ -454,213 +381,10 @@ def marker_schemas(root, markers, identities):
                 pending.append(parent)
 
 
-def local_identity(identity):
-    """The admitted declaration's domain, never a caller-supplied change label."""
-    return identity.get('form') == 'owner-array-property'
-
-
-def bounded_authority(value):
-    """Bound v2 loaded data before cache hashing/copying; no native or expression work."""
-    stack, count, text_size = [iter((value,))], 0, 0
-    while stack:
-        try:
-            item = next(stack[-1])
-        except StopIteration:
-            stack.pop()
-            continue
-        count += 1
-        if count > 100000 or len(stack) > 65:
-            invalid('Local identity authority exceeds 64 levels or 100000 values')
-        if isinstance(item, dict):
-            if any(not isinstance(k, str) for k in item):
-                invalid('Local identity authority keys must be strings')
-            text_size += sum(len(k) for k in item)
-            stack.append(iter(item.values()))
-        elif isinstance(item, (list, tuple)):
-            stack.append(iter(item))
-        elif type(item) is str:
-            text_size += len(item)
-        elif type(item) is int:
-            if item.bit_length() > (_AUTHORITY_BYTES * 332193) // 100000 + 1:
-                invalid('Local identity authority exceeds four MiB')
-        elif item is not None and type(item) is not bool and not (type(item) is float and math.isfinite(item)):
-            invalid('Local identity authority must be finite JSON data')
-        if text_size > _AUTHORITY_BYTES:
-            invalid('Local identity authority exceeds four MiB')
-    size = 0
-    try:
-        for chunk in json.JSONEncoder(sort_keys=True, allow_nan=False, separators=(',', ':')).iterencode(value):
-            size += len(chunk)
-            if size > _AUTHORITY_BYTES:
-                invalid('Local identity authority exceeds four MiB')
-    except (ValueError, TypeError, RecursionError):
-        invalid('Local identity authority must be bounded finite JSON data')
-
-
-def _overlap(left, right):
-    return len(left) == len(right) and all(a == b or a == ARRAY or b == ARRAY for a, b in zip(left, right))
-
-
-def _path_overlap(left, right):
-    size = min(len(left), len(right))
-    return _overlap(left[:size], right[:size])
-
-
-def references_for(policy, identity):
-    return (record for record in policy['references'] if record['identity'] == identity['name'])
-
-
-def _validate_local(policy, schema, declarations, graph_route):
-    bounded_authority((policy, schema, declarations))
-    if not isinstance(schema, dict) or not isinstance(declarations, dict) or any(
-            not isinstance(value, dict) for value in declarations.values()):
-        invalid('Schema and operation declarations must be objects')
-    identities = policy['identities']
-    if not isinstance(identities, list) or not 1 <= len(identities) <= 32:
-        invalid('Declare 1..32 identity kinds')
-    for key in ('references', 'markers'):
-        if not isinstance(policy[key], list) or len(policy[key]) > 256:
-            invalid('Reference records must be a bounded array')
-    if not isinstance(policy['expressions'], dict):
-        invalid('Expressions must be an object')
-    names = set()
-    for identity in identities:
-        if (not isinstance(identity, dict) or not isinstance(identity.get('name'), str)
-                or not identity['name'] or identity['name'] in names):
-            invalid('Identity kind names must be unique nonempty strings')
-        names.add(identity['name'])
-    nodes = [i for i in identities if not local_identity(i)]
-    locals_ = [i for i in identities if local_identity(i)]
-    node_names = {i['name'] for i in nodes}
-    for record in policy['references']:
-        if not isinstance(record, dict) or not isinstance(record.get('identity'), str) or record['identity'] not in names:
-            invalid('References must name a declared identity')
-    for marker in policy['markers']:
-        if (not isinstance(marker, dict) or not isinstance(marker.get('identity'), str)
-                or marker['identity'] not in node_names):
-            invalid('Framework markers require a node identity domain')
-    if any(not isinstance(v, str) or v not in node_names for v in policy['expressions'].values()):
-        invalid('Framework expressions require a node identity domain')
-    projected = {}
-    if nodes:
-        legacy = {**policy, 'version': VERSION, 'identities': nodes,
-                  'references': [r for r in policy['references'] if r['identity'] in node_names]}
-        projected.update(validate(legacy, schema, declarations, graph_route=graph_route)['projection'])
-    elif policy['markers'] or policy['expressions']:
-        invalid('Local-only policies have no framework graph bindings')
-    targets = [i['collection'] + [ARRAY, i['nameProperty']] for i in nodes]
-    protected = [['nodes', ARRAY, 'id']]
-    local_targets = []
-    for index, identity in enumerate(identities):
-        if not local_identity(identity):
-            continue
-        here = '$policy.identities/' + str(index)
-        closed(identity, {'name', 'form', 'owner', 'collection', 'nameProperty', 'nameSchema'},
-               {'name', 'form', 'owner', 'collection', 'nameProperty', 'nameSchema'}, here)
-        owner = identity['owner']
-        closed(owner, {'path', 'discriminator'}, {'path', 'discriminator'}, here + '/owner')
-        selector(owner['path'], here + '/owner/path')
-        if owner['path'][-1] != ARRAY or len(owner['path']) < 2 or any(not isinstance(p, str) for p in owner['path'][:-1]):
-            invalid('Local owners use a literal property prefix and one final array wildcard', here)
-        discriminator = owner['discriminator']
-        closed(discriminator, {'property', 'value'}, {'property', 'value'}, here)
-        if (not all(isinstance(discriminator[k], str) and discriminator[k] for k in discriminator)
-                or discriminator['value'] not in declarations
-                or declarations[discriminator['value']].get('role') == 'writer'):
-            invalid('Local owners select one ordinary declaration', here)
-        selector(identity['collection'], here + '/collection')
-        if any(not isinstance(p, str) for p in identity['collection']):
-            invalid('Local identity collections use literal property paths', here)
-        if not isinstance(identity['nameProperty'], str) or not identity['nameProperty']:
-            invalid('Local identities need an explicit name property', here)
-        name_schema(identity['nameSchema'], here)
-        target = owner['path'] + identity['collection'] + [ARRAY, identity['nameProperty']]
-        if any(_overlap(target, prior) for prior in targets):
-            invalid('Identity target selectors overlap', here)
-        targets.append(target)
-        local_targets.append(target)
-        protected.append(owner['path'] + [discriminator['property']])
-        variants = schema_nodes(schema, owner['path'], identity_location=here, locations=True, local_shape=True)
-        selected = []
-        for variant, address in variants:
-            if variant.get('type') != 'object':
-                invalid('Local owners must be explicit object schemas', here)
-            field = variant.get('properties', {}).get(discriminator['property'])
-            if (not isinstance(field, dict) or set(field) - (ANNOTATIONS | {'const'})
-                    or not isinstance(field.get('const'), str)):
-                invalid('Owner variants require an unambiguous literal discriminator', here)
-            if field['const'] == discriminator['value']:
-                selected.append((variant, address))
-        if not selected:
-            invalid('The local owner is absent from the route schema', here)
-        name_addresses, reference_addresses, owner_addresses = [], [], []
-        references = [r for r in policy['references'] if r['identity'] == identity['name']]
-        for record in references:
-            closed(record, {'identity', 'scope', 'path', 'shape'}, {'identity', 'scope', 'path', 'shape'}, here)
-            if record['scope'] != 'owner' or record['shape'] != 'scalar':
-                invalid('Local references are owner-scoped scalar leaves', here)
-            selector(record['path'], here)
-            if not isinstance(record['path'][-1], str) or any(p == MAP for p in record['path']):
-                invalid('Local references use property and array segments, ending at a property', here)
-        for variant, address in selected:
-            owner_addresses.append(address)
-            start_path = tuple(address.split('/')[1:]) if address else ()
-            found = schema_nodes(schema, identity['collection'] + [ARRAY, identity['nameProperty']],
-                                 start=variant, start_path=start_path, identity_location=here,
-                                 identity_value=True, locations=True, local_shape=True)
-            if not found or any({k: v for k, v in node.items() if k not in ANNOTATIONS} != identity['nameSchema']
-                                for node, _ in found):
-                invalid('Local identity constraints differ from the actual schema', here)
-            name_addresses.extend(at for _, at in found)
-            for record in references:
-                found = schema_nodes(schema, record['path'], start=variant, start_path=start_path,
-                                     identity_location=here, locations=True, local_shape=True)
-                if not found:
-                    invalid('Local reference path is absent from its owner schema', here)
-                for node, at in found:
-                    reference_names(schema, node, identity['nameSchema'], here)
-                    reference_addresses.append(at)
-        projected[identity['name']] = {
-            'domain': 'owner-local', 'operation': discriminator['value'], 'owner': owner,
-            'collection': list(identity['collection']), 'ownerSchemas': sorted(set(owner_addresses)),
-            'identitySchemas': sorted(set(name_addresses)), 'referenceSchemas': sorted(set(reference_addresses))}
-    graph_consumers = []
-    for identity in nodes:
-        graph = identity['graph']
-        if graph['inputs'] is not None:
-            graph_consumers.append(identity['collection'] + [ARRAY, graph['inputs']])
-    graph_consumers.extend(record['path'] for record in policy['references'] if record['identity'] in node_names)
-    consumers = []
-    for identity in locals_:
-        for record in references_for(policy, identity):
-            path = identity['owner']['path'] + record['path']
-            if any(_path_overlap(path, prior) for prior in targets + protected + graph_consumers + consumers):
-                invalid('Local consumers overlap another declared identity, discriminator or consumer')
-            consumers.append(path)
-    for path in local_targets:
-        if any(_path_overlap(path, prior) for prior in protected + graph_consumers):
-            invalid('Local identity overlaps a graph identity, consumer or owner discriminator')
-    result = {**policy, 'projection': projected}
-    bounded_authority(result)
-    return copy.deepcopy(result)
-
-
-def validate(policy, schema, declarations, *, graph_route=None):
-    """Validate policy data and its exact schema, then project actual port declarations.
-
-    ``graph_route`` is the route's effective ``graph`` flag; ``for_route`` passes
-    ``False`` when the flag is false or omitted. Only ``False`` admits
-    ``graph.inputs: null``: its identity variants are closed source objects whose
-    actual declarations have zero input ports. Direct callers that omit it refuse.
-    """
+def validate(policy, schema, declarations):
+    """Validate policy data and its exact schema, then project actual port declarations."""
     closed(policy, {'version', 'identities', 'references', 'markers', 'expressions'},
            {'version', 'identities', 'references', 'markers', 'expressions'}, '$policy')
-    if policy['version'] == LOCAL_VERSION:
-        token = _local_admission.set(_LocalAdmission())
-        try:
-            return _validate_local(policy, schema, declarations, graph_route)
-        finally:
-            _local_admission.reset(token)
     if policy['version'] != VERSION:
         invalid('Unsupported identity/reference policy version')
     identities = policy['identities']
@@ -688,16 +412,12 @@ def validate(policy, schema, declarations, *, graph_route=None):
         name_schema(identity['nameSchema'], here + '/nameSchema')
         graph = identity['graph']
         closed(graph, {'discriminator', 'inputs'}, {'discriminator', 'inputs'}, here + '/graph')
-        container = graph['inputs']
-        if (not isinstance(graph['discriminator'], str) or not graph['discriminator']
-                or container is not None and (not isinstance(container, str) or not container)):
+        if any(not isinstance(v, str) or not v for v in graph.values()):
             invalid('Graph property names must be nonempty strings', here)
-        if container is None and graph_route is not False:
-            invalid('Only a non-graph route can declare source identities without an input container', here + '/graph')
         variants = schema_nodes(schema, identity['collection'] + [ARRAY], identity_location=here + '/nameSchema')
         if not variants:
             invalid('Identity collection does not exist in the route schema', here)
-        by_operation, closed_properties = {}, {}
+        by_operation = {}
         for variant in variants:
             properties = variant.get('properties', {})
             actual = properties.get(identity['nameProperty'])
@@ -714,16 +434,6 @@ def validate(policy, schema, declarations, *, graph_route=None):
             ports = declared.get('inputs')
             if not isinstance(ports, dict):
                 invalid('Operation inputs must be declared', here)
-            if container is None:
-                if ports:
-                    invalid('A source identity without an input container needs zero declared input ports', here + '/graph')
-                if variant.get('type') != 'object' or variant.get('additionalProperties') is not False:
-                    invalid('A source identity without an input container needs a closed object schema', here + '/graph')
-                if 'inputs' in properties:
-                    invalid('The route schema declares the graph input property that the policy says is absent', here + '/graph')
-                by_operation[operation] = {}
-                closed_properties[operation] = sorted(properties)
-                continue
             schema_ports = properties.get(graph['inputs'], {}).get('properties', {})
             if set(schema_ports) != set(ports):
                 invalid('Declared input ports differ from the literal schema', here)
@@ -741,10 +451,6 @@ def validate(policy, schema, declarations, *, graph_route=None):
         writers = {name: _ports(value.get('inputs', {}), here) for name, value in declarations.items()
                    if value.get('role') == 'writer'}
         projections[identity['name']] = {'operations': by_operation, 'writers': writers}
-        if container is None:
-            if writers:
-                invalid('Writer declarations need a declared input container', here + '/graph')
-            projections[identity['name']]['properties'] = closed_properties
     for key in ('references', 'markers'):
         if not isinstance(policy[key], list) or len(policy[key]) > 256:
             invalid('Reference records must be a bounded array', '$policy.' + key)
@@ -835,8 +541,6 @@ def for_route(provider, route):
     if fault is not None:
         from .errors import SchemaxisError
         raise SchemaxisError(fault)
-    if isinstance(result[0], dict) and result[0].get('version') == LOCAL_VERSION:
-        bounded_authority(result)
     try:
         pending, seen = [result], set()
         while pending:
@@ -856,7 +560,7 @@ def for_route(provider, route):
         if key in _validated:
             _validated.move_to_end(key)
             return remember(copy.deepcopy(_validated[key][0]))
-    projected = validate(*result, graph_route=bool(route.get('graph')))
+    projected = validate(*result)
     size = len(encoded(projected))
     if size <= _CACHE_BYTES:
         with _cache_lock:

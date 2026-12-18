@@ -106,6 +106,50 @@ def refuse_reserved(value, location='$'):
             refuse_reserved(item, location + '[' + str(index) + ']')
 
 
+SURROGATE = re.compile('[\ud800-\udfff]')
+
+
+def _surrogate_pointer(path):
+    tokens = []
+    while path is not None:
+        token, path = path
+        tokens.append('/' + token.replace('~', '~0').replace('/', '~1'))
+    return ''.join(reversed(tokens))
+
+
+def refuse_surrogates(value):
+    """Refuse parsed or structured text holding UTF-16 surrogate code points, in object keys or strings.
+
+    Such code points are not Unicode characters. Canonical JSON storage cannot
+    keep an escaped pair of them distinct from the single character they spell,
+    so the document would not reopen as authored. Ordinary characters,
+    including those outside the Basic Multilingual Plane, are unaffected.
+    The location names the first offending string, or the object whose key
+    holds one, in document order; it never contains the offending text.
+    """
+    stack = [(value, None)]
+    while stack:
+        item, path = stack.pop()
+        if isinstance(item, str):
+            kind = 'value' if SURROGATE.search(item) else None
+        elif isinstance(item, dict):
+            kind = 'key' if any(isinstance(key, str) and SURROGATE.search(key) for key in item) else None
+            stack.extend((child, (str(key), path)) for key, child in reversed(list(item.items())))
+        elif isinstance(item, list):
+            kind = None
+            stack.extend((child, (str(index), path)) for index, child in reversed(list(enumerate(item))))
+        else:
+            kind = None
+        if kind:
+            pointer = _surrogate_pointer(path)
+            raise SchemaxisError(Fault(
+                'UNSUPPORTED_TEXT', ('An object key' if kind == 'key' else 'A string value')
+                + ' holds UTF-16 surrogate code points (U+D800 to U+DFFF), which Schemaxis cannot store exactly.',
+                pointer or '$', 'input', observed={'text': kind},
+                recovery='Write the character itself, or one escape for the whole character such as '
+                         '\\U0001F600 in YAML.'))
+
+
 _ENTRY = re.compile(r'(/operations/[0-9]+/document)?/(dimensions|settings|definitions)/([^/]+)')
 _OPERATION = re.compile(r'/operations/[0-9]+/document(?:/|$)')
 

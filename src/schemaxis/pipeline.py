@@ -108,11 +108,22 @@ def evaluate(value, axes, observations, time, location, sampler=None, scope=None
                      for k, v in value.get('args', {}).items()}
         return FUNCTIONS.invoke(value.get('$call', value.get('$value')), arguments, location)
     if '$sweep' in value:
-        return lookup(axes[value['$sweep']], value.get('path', []), location)
+        name = value['$sweep']
+        if not isinstance(name, str):
+            fail('INVALID_SWEEP', 'A sweep reference needs a name', location)
+        if name not in axes:
+            if scope is not None and name in scope.axes:
+                if scope.axes[name] is None:
+                    fail('INVALID_SWEEP', f'Sweep `{name}` needs valid samples or a constant scalar series', location, name=name)
+                fail('EXPR_PHASE', f'Sweep `{name}` has no value at this visit', location, name=name)
+            fail('UNKNOWN_SWEEP', f'There is no sweep named `{name}`', location, name=name)
+        return lookup(axes[name], value.get('path', []), location)
     if '$time' in value:
         return time
-    if '$document' in value and scope is not None and scope.reference(value) is not None:
-        return scope.reference(value).read(expressions.State(axes, observations, time, sampler, location))
+    if '$document' in value and scope is not None:
+        binding = scope.reference(value, pointer)
+        if binding is not None:
+            return binding.read(expressions.State(axes, observations, time, sampler, location))
     if expressions.analytic_marker(value) and scope is not None:
         return scope.analytic_value(value, pointer, expressions.State(axes, observations, time, sampler, location))
     if '$sample' in value:
@@ -520,12 +531,14 @@ class Selection:
     def __init__(self, master, roots, order, axes, count):
         self.master, self.roots, self.order, self.axes, self.count = master, roots, order, axes, count
 
-    def visits(self):
+    def visits(self, *, time_index=None):
         slow_first = list(reversed(self.axes))
-        for time_index, time in enumerate(self.master.times):
-            for indices in itertools.product(*(range(len(self.master.axes[a])) for a in slow_first)):
+        ranges = [range(len(self.master.axes[a])) for a in slow_first]
+        time_indices = range(len(self.master.times)) if time_index is None else (time_index,)
+        for index in time_indices:
+            for indices in itertools.product(*ranges):
                 coordinates = dict(zip(slow_first, indices))
-                yield {'time': time, 'timeIndex': time_index, 'indices': coordinates,
+                yield {'time': self.master.times[index], 'timeIndex': index, 'indices': coordinates,
                        'sweeps': {a: copy.deepcopy(self.master.axes[a][coordinates[a]]) for a in self.axes}}
 
     def to_dict(self):

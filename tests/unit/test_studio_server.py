@@ -1,6 +1,8 @@
 # Copyright (C) 2026 David L F Gaden
 import json
 import hashlib
+import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -365,7 +367,10 @@ class StudioServerTests(unittest.TestCase):
         import sys
         status, setup, _ = self.call('/api/setup', {'action': 'read'})
         self.assertEqual(status, 200)
-        self.assertIn('octave', {app['provider'] for app in setup['applications']})
+        applications = {app['provider']: app for app in setup['applications']}
+        self.assertIn('octave', applications)
+        self.assertEqual(applications['octave']['libraryDirectories'], [] if sys.platform.startswith('linux') else None)
+        self.assertIsNone(applications['premiere']['libraryDirectories'])
         status, result, _ = self.call('/api/setup', {'action': 'configure', 'provider': 'octave',
             'location': sys.executable, 'role': 'dev'})
         self.assertEqual(result['fault']['code'], 'SETTING_SCOPE')
@@ -377,6 +382,57 @@ class StudioServerTests(unittest.TestCase):
         _, record, _ = self.call('/api/documents', {'action': 'new', 'provider': 'freecad'})
         self.app.focus(record['id'])
         self.assertEqual(self.session.executable, str(Path(sys.executable).absolute()))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux loader paths')
+    def test_setup_library_directories_reach_the_live_data_version_probe(self):
+        from schemaxis.adaptors.paraview.mvp.runners import require_paraview
+        from schemaxis.configuration import native_environment
+
+        workspace = self.session.workspace
+        library = workspace / 'mpi lib'
+        library.mkdir()
+        launcher = workspace / 'pvbatch'
+        launcher.write_text('#!/bin/sh\n'
+                            'if [ "$LD_LIBRARY_PATH" = "$EXPECTED_LIBRARY_PATH" ]; then\n'
+                            '    echo "paraview version 5.13.3"\n'
+                            'else\n'
+                            '    echo "libmpi.so.40: cannot open shared object file" >&2\n'
+                            '    exit 127\n'
+                            'fi\n')
+        launcher.chmod(0o700)
+        setup = {'action': 'configure', 'provider': 'paraview', 'role': 'admin', 'location': str(launcher)}
+        load = {'action': 'live_data_load', 'nodes': ['source'], 'input': {
+            'version': 'schemaxis/1', 'nodes': [{'id': 'source', 'filter': 'sphere'}]}}
+
+        def probe(request, *, locations):
+            self.assertEqual(native_environment('blender')['LD_LIBRARY_PATH'], '/inherited')
+            return require_paraview(locations['paraview']).to_dict()
+
+        def load_job():
+            status, started, _ = self.call('/api/spatial', load)
+            self.assertEqual(status, 200)
+            self.app.job_owner.futures[started['job']].result(timeout=10)
+            return self.app.jobs[started['job']]
+
+        with patch.dict(os.environ, {'LD_LIBRARY_PATH': '/inherited',
+                                     'EXPECTED_LIBRARY_PATH': f'{library}:/inherited'}), \
+             patch.object(self.session.live_data, 'load', side_effect=probe):
+            self.assertEqual(self.call('/api/setup', setup)[0], 200)
+            failed = load_job()
+            self.assertEqual(failed['fault']['code'], 'INTERPRETER_UNUSABLE')
+            self.assertIn('libmpi.so.40', failed['fault']['message'])
+            self.assertEqual(self.call('/api/setup', dict(setup, libraryDirectories=['relative']))[0], 400)
+            self.assertEqual(self.call('/api/setup', dict(setup, libraryDirectories=[str(library)], role='dev'))[0], 400)
+            status, result, _ = self.call('/api/setup', dict(setup, libraryDirectories=[str(library)]))
+            self.assertEqual(status, 200)
+            self.assertEqual(next(app for app in result['applications'] if app['provider'] == 'paraview')[
+                'libraryDirectories'], [str(library)])
+            saved = json.loads((workspace / 'session.json').read_text())['state']['configurations']['paraview']
+            self.assertEqual(saved['libraryDirectories'], [str(library)])
+            self.assertEqual(load_job()['result']['version'], '5.13.3')
+            self.assertEqual(os.environ['LD_LIBRARY_PATH'], '/inherited')
+            self.assertEqual(self.call('/api/setup', dict(setup, libraryDirectories=[]))[0], 200)
+            self.assertEqual(load_job()['status'], 'failed')
 
     def test_live_preview_validates_before_native_start(self):
         import sys
